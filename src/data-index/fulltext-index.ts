@@ -737,9 +737,11 @@ export class FullTextIndex extends DataIndex {
                 phraseRegex.lastIndex = 0;
             }
 
-            const phraseOptions: typeof options = {};
-            Object.assign(phraseOptions, options);
-            phraseOptions.phrase = true;
+            // Ignore unmatched quotes (eg: 'quick "brown' or '""'), they would
+            // otherwise cause endless recursion below
+            val = val.replace(/"/g, ' ');
+
+            const phraseOptions: typeof options = { ...options, phrase: true };
             const promises = phrases.map(phrase => this.query(op, phrase, phraseOptions));
 
             // Check if what is left over still contains words
