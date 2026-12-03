@@ -909,7 +909,7 @@ export class FullTextIndex extends DataIndex {
         let wordIndex = 0;
         let results: IndexQueryResults | undefined;
         const resultsPerWord: IndexQueryResults[] = new Array(words.length);
-        const nextWord = async () => {
+        while (true) {
             const word = allWords[wordIndex];
             const t1 = Date.now();
             const fr = await queryWord(word, results);
@@ -918,10 +918,10 @@ export class FullTextIndex extends DataIndex {
             resultsPerWord[words.indexOf(word)] = fr;
             results = fr;
             wordIndex++;
-            if (results.length === 0 || wordIndex === allWords.length) { return; }
-            await nextWord();
-        };
-        await nextWord();
+            if (results.length === 0 || wordIndex === allWords.length) {
+                break;
+            }
+        }
 
         if (options.phrase === true && allWords.length > 1) {
             // Check which results have the words in the right order
