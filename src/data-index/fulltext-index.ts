@@ -794,6 +794,30 @@ export class FullTextIndex extends DataIndex {
             return results;
         }
 
+        if (op === 'fulltext:!contains' && options.phrase === true && words.length > 1) {
+            // A text can have all words of the phrase without having the phrase itself,
+            // so only leave out the texts that have the words in that exact order
+            const phraseMatches = await this.query('fulltext:contains', val, options);
+            stats.steps.push(phraseMatches.stats);
+            const excludePaths = new Set(phraseMatches.map(match => match.path));
+
+            stats.type = 'fulltext_phrase_blacklist_scan';
+            const allMatches = await super.query(new BlacklistingSearchOperator(() => undefined));
+            stats.steps.push(allMatches.stats);
+            const results = allMatches.reduce((results, match) => {
+                if (!excludePaths.has(match.path)) { results.push(match); }
+                return results;
+            }, new IndexQueryResults());
+            results.filterKey = this.key;
+            stats.stop(results.length);
+            results.stats = stats;
+            addIgnoredWordHints(results);
+
+            // Cache results
+            this.cache(op, cacheKey, results);
+            return results;
+        }
+
         if (op === 'fulltext:!contains') {
             // NEW: Use BlacklistingSearchOperator that uses all (unique) values in the index,
             // besides the ones that get blacklisted along the way by our callback function

@@ -348,3 +348,45 @@ describe('Fulltext index phrases', () => {
         await removeDB();
     });
 });
+
+describe('Fulltext index !contains', () => {
+    let db: AceBase, removeDB: () => Promise<void>;
+
+    beforeAll(async () => {
+        ({ db, removeDB } = await createTempDB());
+
+        await db.ref('texts').set({
+            once: { text: 'The quick brown fox jumps over the lazy dog' },
+            repeated: { text: 'Brown bread is a quick snack for the quick brown bear' },
+            apart: { text: 'Brown bread, quick snacks, some brown rice and a quick tea' },
+            reversed: { text: 'The fox is brown quick and lazy' },
+        });
+        await db.indexes.create('texts', 'text', { type: 'fulltext' });
+    });
+
+    const findNot = async (text: string) => {
+        const snaps = await db.query('texts').filter('text', 'fulltext:!contains', text).get();
+        return snaps.map(snap => snap.key).sort();
+    };
+
+    it('keeps texts that have the words of a phrase, but not next to each other', async () => {
+        expect(await findNot('"quick brown"')).toEqual(['apart', 'reversed']);
+        expect(await findNot('"brown quick"')).toEqual(['apart', 'once', 'repeated']);
+        expect(await findNot('"lazy dog"')).toEqual(['apart', 'repeated', 'reversed']);
+    });
+
+    it('can mix a phrase with other words', async () => {
+        expect(await findNot('"quick brown" rice')).toEqual(['reversed']);
+        expect(await findNot('"brown quick" "quick tea"')).toEqual(['once', 'repeated']);
+    });
+
+    it('do not share cached results with the same words without quotes', async () => {
+        expect(await findNot('"fox brown"')).toEqual(['apart', 'once', 'repeated', 'reversed']);
+        expect(await findNot('fox brown')).toEqual([]);
+        expect(await findNot('fox')).toEqual(['apart', 'repeated']);
+    });
+
+    afterAll(async () => {
+        await removeDB();
+    });
+});
