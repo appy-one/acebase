@@ -674,7 +674,7 @@ export class FullTextIndex extends DataIndex {
             let i;
             while (i = words.findIndex(w => /^[*?]+$/.test(w)), i >= 0) {
                 // Word is wildcards only. Ignore
-                const word = words[i];
+                const [word] = words.splice(i, 1);
                 info.ignored.push(word);
                 info.words.delete(word);
             }
