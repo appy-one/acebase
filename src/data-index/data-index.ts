@@ -943,7 +943,7 @@ export class DataIndex {
             const preProcess = (values: QuicklySearchableValues, tree = false) => {
                 if (tree && values.rpTree) { return; }
 
-                const builder = tree ? new BPlusTreeBuilder(true, 100) : null;
+                const treeBuilder = tree ? new BPlusTreeBuilder(true, 100) : null;
 
                 for (let i = 0; i < values.length; i++) {
                     const val = values[i];
@@ -953,16 +953,14 @@ export class DataIndex {
                         val.rp = rp;
                     }
 
-                    if (tree && !builder.list.has(rp)) {
-                        builder.add(rp, [i]);
+                    if (treeBuilder && !treeBuilder.list.has(rp)) {
+                        treeBuilder.add(rp, [i]);
                     }
                 }
-                if (tree) {
-                    values.rpTree = builder.create();
+                if (treeBuilder) {
+                    values.rpTree = treeBuilder.create();
                 }
             };
-            // preProcess(values);
-            // preProcess(filterValues);
 
             // Loop through smallest set
             const smallestSet: QuicklySearchableValues = filterValues.length < values.length ? filterValues : values;
@@ -974,10 +972,10 @@ export class DataIndex {
             for (let i = 0; i < smallestSet.length; i++) {
                 const value = smallestSet[i];
                 // Find in other set
-                let match = null as BPlusTreeLeafEntryValue;
+                let match: BPlusTreeLeafEntryValue | null = null;
                 let matchIndex: number;
 
-                const tree: BPlusTree = otherSet.rpTree;
+                const tree = otherSet.rpTree as BPlusTree;
                 const rpEntryValue = tree.find(value.rp) as BPlusTreeLeafEntryValue;
                 if (rpEntryValue) {
                     const j = rpEntryValue.recordPointer[0];
