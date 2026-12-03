@@ -838,33 +838,35 @@ export class FullTextIndex extends DataIndex {
         }
 
         // op === 'fulltext:contains'
-        // Get result count for each word
-        const countPromises = words.map(word => {
+
+        // Get result count for each word, starting with the longest word
+        const sortedWords = words.slice().sort((a,b) => b.length - a.length);
+        const counts = [] as Array<{ word: string; count: number }>;
+        let highestCount = 0;
+        for (const word of sortedWords) {
             const wildcardIndex = word.search(/[*?]/); // index of first wildcard, or -1
             const wordOp = wildcardIndex >= 0 ? 'like' : '==';
             const step = new IndexQueryStats('count', { op: wordOp, word }, true);
             stats.steps.push(step);
-            return super.count(wordOp, word)
-                .then(count => {
-                    step.stop(count);
-                    return { word, count };
-                });
-        });
-        const counts = await Promise.all(countPromises);
-        // Start with the smallest result set
-        counts.sort((a, b) => {
-            if (a.count < b.count) { return -1; }
-            else if (a.count > b.count) { return 1; }
-            return 0;
-        });
+            const count = await super.count(wordOp, word, { max: highestCount > 0 ? highestCount + 1 : Infinity });
+            step.stop(count);
+            this.logger.info(`Word "${word}" has ${count} results, took ${step.duration}ms`);
+            counts.push({ word, count });
+            highestCount = Math.max(highestCount, count);
+            if (count === 0) {
+                // We don't have to try other words
+                break;
+            }
+        }
 
-        let results: IndexQueryResults;
+        // Start with the smallest result set
+        counts.sort((a, b) => a.count - b.count);
 
         if (counts[0].count === 0) {
             stats.stop(0);
 
             this.logger.info(`Word "${counts[0].word}" not found in index, 0 results for query ${op} "${val}"`);
-            results = new IndexQueryResults(0);
+            const results = new IndexQueryResults(0);
             results.filterKey = this.key;
             results.stats = stats;
             addIgnoredWordHints(results);
@@ -905,6 +907,7 @@ export class FullTextIndex extends DataIndex {
             return results;
         };
         let wordIndex = 0;
+        let results: IndexQueryResults | undefined;
         const resultsPerWord: IndexQueryResults[] = new Array(words.length);
         const nextWord = async () => {
             const word = allWords[wordIndex];
