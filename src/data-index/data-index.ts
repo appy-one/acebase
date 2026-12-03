@@ -771,7 +771,7 @@ export class DataIndex {
         }
 
         const idx = await this._getTree('shared');
-        const result = await idx.tree.search(op, val, { count: true, keys: true, values: false });
+        const result = await idx.tree.search(op, val, { count: true, keys: false, values: false, max: options?.max ?? Infinity });
         idx.release();
 
         if (typeof options?.max !== 'number') {
