@@ -752,7 +752,7 @@ export class DataIndex {
         return ThreadSafe.lock(this.fileName, { shared: mode === 'shared', timeout }); //, timeout: 15 * 60000 (for debugging)
     }
 
-    async count(op: string, val: IndexableValueOrArray) {
+    async count(op: string, val: IndexableValueOrArray, options?: { max?: number } ): Promise<number> {
         if (!this.caseSensitive) {
             // Convert to locale aware lowercase
             if (typeof val === 'string') { val = val.toLocaleLowerCase(this.textLocale); }
@@ -764,8 +764,8 @@ export class DataIndex {
             }
         }
         const cacheKey = op + '{count}';
-        const cache = this.cache(cacheKey, val);
-        if (cache) {
+        const cache = this.cache(cacheKey, val) as number | null;
+        if (cache !== null) {
             // Cached count, saves time!
             return cache;
         }
@@ -774,7 +774,10 @@ export class DataIndex {
         const result = await idx.tree.search(op, val, { count: true, keys: true, values: false });
         idx.release();
 
-        this.cache(cacheKey, val, result.valueCount);
+        if (typeof options?.max !== 'number') {
+            // Only cache if no max count was given
+            this.cache(cacheKey, val, result.valueCount);
+        }
         return result.valueCount;
     }
 
