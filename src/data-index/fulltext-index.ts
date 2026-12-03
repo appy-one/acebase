@@ -752,6 +752,13 @@ export class FullTextIndex extends DataIndex {
             }
 
             const resultSets = await Promise.all(promises);
+            if (resultSets.length === 0) {
+                // No phrases or words to search for (eg: '""')
+                stats.stop(0);
+                const results = IndexQueryResults.fromResults([], this.key);
+                results.stats = stats;
+                return results;
+            }
             stats.steps.push(...resultSets.map(results => results.stats));
 
             // Take shortest set, only keep results that are matched in all other sets
