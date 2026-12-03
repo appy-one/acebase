@@ -363,14 +363,14 @@ export interface FullTextContainsQueryOptions {
  */
 export class FullTextIndex extends DataIndex {
 
-    public config: FullTextIndexOptions['config'];
+    public config: Required<FullTextIndexOptions>['config'];
 
     constructor(storage: Storage, path: string, key: string, options: FullTextIndexOptions) {
         if (key === '{key}') { throw new Error('Cannot create fulltext index on node keys'); }
         super(storage, path, key, options);
         // this.enableReverseLookup = true;
         this.indexMetadataKeys = ['_occurs_']; //,'_indexes_'
-        this.config = options.config || {};
+        this.config = options.config ?? {};
         if (this.config.localeKey) {
             // localeKey is supported by all indexes now
             this.logger.warn(`fulltext index config option "localeKey" has been deprecated, as it is now supported for all indexes. Move the setting to the global index settings`);
@@ -690,7 +690,6 @@ export class FullTextIndex extends DataIndex {
                     if (starIndex > 0 && starIndex < options.minimumWildcardWordLength) {
                         info.ignored.push(word);
                         info.words.delete(word);
-                        i--;
                     }
                 }
             }
@@ -720,7 +719,7 @@ export class FullTextIndex extends DataIndex {
 
             stats.stop(results.length);
             results.stats = stats;
-            results.hints.push(...resultSets.reduce((hints, set) => { hints.push(...set.hints); return hints; }, []));
+            results.hints.push(...resultSets.reduce((hints, set) => { hints.push(...set.hints); return hints; }, [] as IndexQueryResults['hints']));
             return results;
         }
         if (val.includes('"')) {
@@ -768,7 +767,7 @@ export class FullTextIndex extends DataIndex {
             const shortestSet = resultSets.sort((a,b) => a.length < b.length ? -1 : 1)[0];
             const otherSets = resultSets.slice(1);
             const matches = shortestSet.reduce((matches, match) => {
-            // Check if the key is present in the other result sets
+                // Check if the key is present in the other result sets
                 const path = match.path;
                 const matchedInAllSets = otherSets.every(set => set.findIndex(match => match.path === path) >= 0);
                 if (matchedInAllSets) { matches.push(match); }
@@ -779,7 +778,7 @@ export class FullTextIndex extends DataIndex {
 
             stats.stop(matches.length);
             matches.stats = stats;
-            matches.hints.push(...resultSets.reduce((hints, set) => { hints.push(...set.hints); return hints; }, []));
+            matches.hints.push(...resultSets.reduce((hints, set) => { hints.push(...set.hints); return hints; }, [] as IndexQueryResults['hints']));
             return matches;
         }
 
@@ -887,16 +886,7 @@ export class FullTextIndex extends DataIndex {
 
         // Sequentual method: query 1 word, then filter results further and further
         // More or less performs the same as parallel, but uses less memory
-        // NEW: Start with the smallest result set
-
-        // OLD: Use the longest word to search with, then filter those results
-        // const allWords = words.slice().sort((a,b) => {
-        //     if (a.length < b.length) { return 1; }
-        //     else if (a.length > b.length) { return -1; }
-        //     return 0;
-        // });
-
-        const queryWord = async (word: string, filter: IndexQueryResults) => {
+        const queryWord = async (word: string, filter?: IndexQueryResults) => {
             const wildcardIndex = word.search(/[*?]/); // index of first wildcard, or -1
             const wordOp = wildcardIndex >= 0 ? 'like' : '==';
             // const step = new IndexQueryStats('query', { op: wordOp, word }, true);
@@ -931,12 +921,10 @@ export class FullTextIndex extends DataIndex {
                 // the order of the resultsPerWord is in the same order as the given words,
                 // check if their metadata._occurs_ say the same about the indexed content
                 const path = match.path;
-                const wordMatches = resultsPerWord.map(results => {
-                    return results.find(result => result.path === path);
-                });
+                const wordMatches = resultsPerWord.map((results) => results.find((result) => result.path === path));
                 // Convert the _occurs_ strings to arrays we can use. Don't change the metadata itself,
                 // the matches are also in the index's cache
-                const occurrences = wordMatches.map(match => (match.metadata._occurs_ as string).split(',').map(Number));
+                const occurrences = wordMatches.map((match) => match ? (match.metadata._occurs_ as string).split(',').map(Number) : []);
                 const check = (wordMatchIndex: number, prevWordIndex?: number): boolean => {
                     const sourceIndexes = occurrences[wordMatchIndex];
                     if (typeof prevWordIndex !== 'number') {
