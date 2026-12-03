@@ -679,6 +679,9 @@ export class FullTextIndex extends DataIndex {
                 info.words.delete(word);
             }
 
+            if (typeof options.minimumWildcardWordLength !== 'number') {
+                options.minimumWildcardWordLength = 2;
+            }
             if (options.minimumWildcardWordLength > 0) {
                 for (const word of words) {
                     const starIndex = word.indexOf('*');
