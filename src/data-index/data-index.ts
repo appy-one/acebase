@@ -498,6 +498,13 @@ export class DataIndex {
         }, []);
     }
 
+    /**
+     * Gets the record pointer index entry values use to point to the record at given path
+     */
+    public getRecordPointer(path: string): IndexRecordPointer {
+        return _createRecordPointer(this._getWildcardKeys(path), PathInfo.get(path).key);
+    }
+
     // _getRevLookupKey(path) {
     //     const key = getPathInfo(path).key;
     //     const wildcardKeys = this._getWildcardKeys(path);
