@@ -358,6 +358,25 @@ describe('Fulltext index phrases', () => {
         expect(await find('fox brown')).toEqual(['once', 'reversed']);
     });
 
+    const findNot = async (text: string) => {
+        const snaps = await db.query('texts').filter('text', 'fulltext:!contains', text).get();
+        return snaps.map(snap => snap.key).sort();
+    };
+
+    it('fulltext:!contains with a phrase only excludes texts that have the words next to each other', async () => {
+        expect(await findNot('"quick brown"')).toEqual(['apart', 'reversed']);
+        expect(await findNot('"brown quick"')).toEqual(['apart', 'once', 'repeated']);
+        expect(await findNot('"brown rice"')).toEqual(['once', 'repeated', 'reversed']);
+        expect(await findNot('"lazy quick"')).toEqual(['apart', 'once', 'repeated', 'reversed']);
+    });
+
+    it('fulltext:!contains with a one-word phrase or without quotes excludes texts with any of the words', async () => {
+        expect(await findNot('"rice"')).toEqual(['once', 'repeated', 'reversed']);
+        expect(await findNot('rice')).toEqual(['once', 'repeated', 'reversed']);
+        expect(await findNot('rice dog')).toEqual(['repeated', 'reversed']);
+        expect(await findNot('quick brown')).toEqual([]);
+    });
+
     afterAll(async () => {
         await removeDB();
     });

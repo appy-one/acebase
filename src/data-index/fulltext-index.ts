@@ -5,6 +5,7 @@ import { Storage } from '../storage';
 import { IndexMetaData } from './shared';
 import { VALUE_TYPES } from '../node-value-types';
 import { BlacklistingSearchOperator } from '../btree';
+import type { BinaryBPlusTreeLeafEntryValue } from '../btree/binary-tree-leaf-entry-value';
 import { IndexQueryStats } from './query-stats';
 import { FullTextIndexQueryHint } from './fulltext-index-query-hint';
 import unidecode from '../unidecode';
@@ -806,7 +807,33 @@ export class FullTextIndex extends DataIndex {
         }
 
         if (op === 'fulltext:!contains') {
-            // NEW: Use BlacklistingSearchOperator that uses all (unique) values in the index,
+            if (options.phrase === true && words.length > 1) {
+                // Phrase: only exclude records that have the words next to each other, in the given order.
+                // Get the records that contain the phrase, and blacklist those while scanning the index
+                const phraseResults = await this.contains('fulltext:contains', val, options);
+                stats.steps.push(phraseResults.stats);
+                // Use the same record pointer strings ("rp") the tree adds to entry values for blacklisting
+                const excludeRps = new Set(phraseResults.map(result => String.fromCharCode(...this.getRecordPointer(result.path))));
+
+                const customOp = new BlacklistingSearchOperator(entry => {
+                    if (excludeRps.size === 0) { return; }
+                    const blacklist = entry.values.filter(value => excludeRps.has((value as BinaryBPlusTreeLeafEntryValue & { rp: string }).rp));
+                    if (blacklist.length > 0) { return blacklist; }
+                });
+
+                stats.type = 'fulltext_phrase_blacklist_scan';
+                const results = await super.query(customOp);
+                results.filterKey = this.key;
+                stats.stop(results.length);
+                results.stats = stats;
+                addIgnoredWordHints(results);
+
+                // Cache results
+                this.cache(op, cacheKey, results);
+                return results;
+            }
+
+            // Not a phrase: use BlacklistingSearchOperator that uses all (unique) values in the index,
             // besides the ones that get blacklisted along the way by our callback function
             const wordChecks = words.map(word => {
                 if (word.includes('*') || word.includes('?')) {
