@@ -2,6 +2,7 @@ import { createTempDB } from './tempdb';
 import { AceBase, ID } from '..';
 import { ObjectCollection } from 'acebase-core';
 import { readDataSet } from './dataset';
+import { DataIndex, FullTextIndex } from '../data-index';
 
 // TODO: MANY MORE index options to spec
 
@@ -324,6 +325,19 @@ describe('Fulltext index phrases', () => {
         return snaps.map(snap => snap.key).sort();
     };
 
+    it('ignores unmatched and empty quotes', async () => {
+        expect(await find('quick "brown')).toEqual(['apart', 'once', 'repeated', 'reversed']);
+        expect(await find('fox "lazy')).toEqual(['once', 'reversed']);
+        expect(await find('"quick brown" "lazy')).toEqual(['once']);
+        expect(await find('"')).toEqual([]);
+        expect(await find('""')).toEqual([]);
+    });
+
+    it('ignores wildcard-only words', async () => {
+        expect(await find('quick *')).toEqual(['apart', 'once', 'repeated', 'reversed']);
+        expect(await find('* ?')).toEqual([]);
+    });
+
     it('find the words next to each other, also if they occur more than once', async () => {
         expect(await find('"quick brown"')).toEqual(['once', 'repeated']);
         expect(await find('"quick brown bear"')).toEqual(['repeated']);
@@ -346,5 +360,116 @@ describe('Fulltext index phrases', () => {
 
     afterAll(async () => {
         await removeDB();
+    });
+});
+
+describe('Index count', () => {
+    let db: AceBase, removeDB: () => Promise<void>;
+    let index: DataIndex;
+    const TOTAL = 1000;
+
+    beforeAll(async () => {
+        ({ db, removeDB } = await createTempDB());
+        const items = {} as Record<string, { n: number }>;
+        for (let i = 0; i < TOTAL; i++) {
+            items[`item${i}`] = { n: i };
+        }
+        await db.ref('items').set(items);
+        index = await db.indexes.create('items', 'n') as unknown as DataIndex;
+    }, 60_000);
+
+    afterAll(async () => {
+        await removeDB();
+    });
+
+    it('stops counting at max, and does not cache the limited count', async () => {
+        const limited = await index.count('>=', 0, { max: 10 });
+        expect(limited).toBeGreaterThanOrEqual(10);
+        expect(limited).toBeLessThan(TOTAL);
+
+        // Same count without max must not return the limited (cached) count
+        expect(await index.count('>=', 0)).toEqual(TOTAL);
+
+        // A max higher than the total count returns all
+        expect(await index.count('>=', 0, { max: TOTAL + 1 })).toEqual(TOTAL);
+    });
+
+    it('caches 0 counts, and invalidates them when data changes', async () => {
+        expect(await index.count('==', 5000)).toEqual(0);
+        expect(await index.count('==', 5000)).toEqual(0); // From cache
+
+        await db.ref('items/item5000').set({ n: 5000 });
+        expect(await index.count('==', 5000)).toEqual(1);
+
+        await db.ref('items/item5000').remove();
+        expect(await index.count('==', 5000)).toEqual(0);
+    });
+});
+
+describe('Fulltext index word counts', () => {
+    // Fulltext queries count the results for each word (longest word first) to determine which word
+    // to query first. Counts are limited to the highest count so far, and counting stops at the first word without results
+    let db: AceBase, removeDB: () => Promise<void>;
+    let index: FullTextIndex;
+    const TOTAL = 300;
+    const hasFox = (i: number) => i % 50 === 0; // 6 records
+    const hasDog = (i: number) => i % 60 === 0; // 5 records
+    const keysWhere = (check: (i: number) => boolean) => Array.from({ length: TOTAL }, (_, i) => i).filter(check).map(i => `t${i}`).sort();
+
+    beforeAll(async () => {
+        ({ db, removeDB } = await createTempDB());
+        const texts = {} as Record<string, { text: string }>;
+        for (let i = 0; i < TOTAL; i++) {
+            // "extraordinarily" is the longest and most common word
+            let text = `extraordinarily long text ${i}`;
+            if (hasFox(i)) { text += ' with a fox'; }
+            if (hasDog(i)) { text += ' with a dog'; }
+            texts[`t${i}`] = { text };
+        }
+        await db.ref('texts').set(texts);
+        index = await db.indexes.create('texts', 'text', { type: 'fulltext' }) as unknown as FullTextIndex;
+    }, 60_000);
+
+    afterAll(async () => {
+        await removeDB();
+    });
+
+    const find = async (text: string) => {
+        const snaps = await db.query('texts').filter('text', 'fulltext:contains', text).get();
+        return snaps.map(snap => snap.key).sort();
+    };
+
+    it('finds records when the longest word is the most common one', async () => {
+        expect(await find('extraordinarily fox')).toEqual(keysWhere(hasFox));
+        expect(await find('fox extraordinarily')).toEqual(keysWhere(hasFox));
+        expect(await find('extraordinarily text fox dog')).toEqual(keysWhere(i => hasFox(i) && hasDog(i)));
+        expect(await find('extraordinarily dog')).toEqual(keysWhere(hasDog));
+    });
+
+    it('returns no results when any word is missing', async () => {
+        expect(await find('unicorn')).toEqual([]);
+        expect(await find('extraordinarily unicorn fox')).toEqual([]);
+        expect(await find('fox unicorns extraordinarily')).toEqual([]);
+    });
+
+    it('finds words that were missing before after they are added', async () => {
+        expect(await find('extraordinarily zebra')).toEqual([]);
+        await db.ref('texts/zebra').set({ text: 'an extraordinarily striped zebra' });
+        expect(await find('extraordinarily zebra')).toEqual(['zebra']);
+        await db.ref('texts/zebra').remove();
+        expect(await find('extraordinarily zebra')).toEqual([]);
+    });
+
+    it('ignores short wildcard words by default when query options are given', async () => {
+        let results = await index.query('fulltext:contains', 'f*', {});
+        expect(results.length).toEqual(0);
+        expect(results.hints.some(hint => hint.type === 'ignored' && hint.value === 'f*')).toBeTrue();
+
+        results = await index.query('fulltext:contains', 'fo*', {});
+        expect(Array.from(results, r => r.key).sort()).toEqual(keysWhere(hasFox));
+
+        // Explicitly allowing 1 character wildcards
+        results = await index.query('fulltext:contains', 'f*', { minimumWildcardWordLength: 1 });
+        expect(Array.from(results, r => r.key).sort()).toEqual(keysWhere(hasFox));
     });
 });

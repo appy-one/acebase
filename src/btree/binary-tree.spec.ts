@@ -328,6 +328,112 @@ describe('Unique Binary B+Tree', () => {
 
         });
 
+        describe('can be queried with max option', () => {
+            // The max option stops scanning once at least max values were added.
+            // It is checked per leaf, so the result may contain more than max entries,
+            // but it must not contain all entries of a scan that spans multiple leafs
+            const MAX = 5;
+            const options = { entries: true, keys: true, values: true, count: true };
+            let sortedKeys: string[];
+            beforeAll(() => {
+                sortedKeys = keys.slice().sort();
+            });
+
+            const checkMaxResults = (result: Awaited<ReturnType<BinaryBPlusTree['search']>>, expectedKeys: string[]) => {
+                // Make sure the full result set would span multiple leafs, otherwise max cannot have any effect
+                expect(expectedKeys.length).toBeGreaterThan(200);
+                expect(result.keyCount).toBeGreaterThanOrEqual(MAX);
+                expect(result.keyCount).toBeLessThan(expectedKeys.length);
+                expect(result.valueCount).toEqual(result.keyCount);
+                expect(result.entries.length).toEqual(result.keyCount);
+                expect(result.values.length).toEqual(result.keyCount);
+                // Results must be the first entries of the full (ordered) result set
+                expect(result.keys).toEqual(expectedKeys.slice(0, result.keys.length));
+            };
+
+            it('returns all results with max Infinity', async () => {
+                const result = await tree.search('!=', undefined, { ...options, max: Infinity });
+                expect(result.keyCount).toEqual(keys.length);
+            });
+
+            it('with "!=" operator', async () => {
+                const excludeKey = sortedKeys[500];
+                const expectedKeys = sortedKeys.filter(key => key !== excludeKey);
+                checkMaxResults(await tree.search('!=', excludeKey, { ...options, max: MAX }), expectedKeys);
+            });
+
+            it('with "<" and "<=" operators', async () => {
+                const key = sortedKeys[900];
+                checkMaxResults(await tree.search('<', key, { ...options, max: MAX }), sortedKeys.slice(0, 900));
+                checkMaxResults(await tree.search('<=', key, { ...options, max: MAX }), sortedKeys.slice(0, 901));
+            });
+
+            it('with ">" and ">=" operators', async () => {
+                const key = sortedKeys[50];
+                checkMaxResults(await tree.search('>', key, { ...options, max: MAX }), sortedKeys.slice(51));
+                checkMaxResults(await tree.search('>=', key, { ...options, max: MAX }), sortedKeys.slice(50));
+            });
+
+            it('with "like" and "!like" operators', async () => {
+                checkMaxResults(await tree.search('like', '*', { ...options, max: MAX }), sortedKeys);
+                const prefix = sortedKeys[0].slice(0, 2); // shared by many keys (time based ids)
+                const expectedKeys = sortedKeys.filter(key => key.startsWith(prefix));
+                checkMaxResults(await tree.search('like', `${prefix}*`, { ...options, max: MAX }), expectedKeys);
+                checkMaxResults(await tree.search('!like', 'nomatch*', { ...options, max: MAX }), sortedKeys);
+            });
+
+            it('with "in" operator', async () => {
+                const searchKeys = [sortedKeys[700], sortedKeys[10], sortedKeys[300]];
+                const result = await tree.search('in', searchKeys, { ...options, max: 1 });
+                // max is checked after each key, so only the first (sorted) key is added
+                expect(result.keys).toEqual([sortedKeys[10]]);
+
+                const all = await tree.search('in', searchKeys, { ...options, max: 3 });
+                expect(all.keys).toEqual([sortedKeys[10], sortedKeys[300], sortedKeys[700]]);
+            });
+
+            it('with "!in" operator', async () => {
+                const excludeKeys = [sortedKeys[1], sortedKeys[2]];
+                const expectedKeys = sortedKeys.filter(key => !excludeKeys.includes(key));
+                checkMaxResults(await tree.search('!in', excludeKeys, { ...options, max: MAX }), expectedKeys);
+            });
+
+            it('with "between" operator', async () => {
+                checkMaxResults(await tree.search('between', [sortedKeys[10], sortedKeys[990]], { ...options, max: MAX }), sortedKeys.slice(10, 991));
+            });
+
+            it('with "!between" operator', async () => {
+                // Large lower range: scan must stop in the lower range, and skip the upper range
+                let result = await tree.search('!between', [sortedKeys[800], sortedKeys[810]], { ...options, max: MAX });
+                checkMaxResults(result, sortedKeys.slice(0, 800).concat(sortedKeys.slice(811)));
+                expect(result.keys.every(key => key < sortedKeys[800])).toBeTrue();
+
+                // Empty lower range: scan of the upper range must stop
+                result = await tree.search('!between', [sortedKeys[0], sortedKeys[5]], { ...options, max: MAX });
+                checkMaxResults(result, sortedKeys.slice(6));
+            });
+
+            it('with "matches" and "!matches" operators', async () => {
+                checkMaxResults(await tree.search('matches', /./, { ...options, max: MAX }), sortedKeys);
+                checkMaxResults(await tree.search('!matches', /^$/, { ...options, max: MAX }), sortedKeys);
+            });
+
+            it('with "exists" operator', async () => {
+                checkMaxResults(await tree.search('exists', undefined, { ...options, max: MAX }), sortedKeys);
+            });
+
+            it('with BlacklistingSearchOperator', async () => {
+                const op = new BlacklistingSearchOperator(() => undefined); // blacklist nothing
+                checkMaxResults(await tree.search(op, undefined, { ...options, max: MAX }), sortedKeys);
+            });
+
+            it('with count only', async () => {
+                const result = await tree.search('>=', sortedKeys[0], { count: true, max: MAX });
+                expect(result.valueCount).toBeGreaterThanOrEqual(MAX);
+                expect(result.valueCount).toBeLessThan(keys.length);
+            });
+        });
+
         afterAll(async () => {
             // Remove all entries
             let rebuilds = 0;
@@ -361,5 +467,102 @@ describe('Unique Binary B+Tree', () => {
         const tree = await createBinaryTree();
         await tree.add('unique_key', [1]);
         await expectAsync(tree.add('unique_key', [2])).toBeRejected();
+    });
+});
+
+describe('Non-unique Binary B+Tree', () => {
+    // Tests searching entries that have so many values that they are stored in leaf ext_data blocks,
+    // which have to be loaded (async) while searching
+    const debug = new DebugLogger('error', 'B+Tree');
+    const KEYS = ['k1', 'k2', 'k3', 'k4', 'k5'];
+    const VALUES_PER_KEY = 200;
+    const recordPointer = (keyIndex: number, valueIndex: number) => [keyIndex, valueIndex & 0xff, valueIndex >> 8, 1];
+
+    let tree: BinaryBPlusTree;
+    beforeAll(async () => {
+        const createTree = async (bytes: number[], id?: string) => {
+            const t = new BinaryBPlusTree({ readFn: bytes, logger: debug });
+            t.id = id ?? ID.generate();
+            t.autoGrow = false;
+            return t;
+        };
+        const bytes = [] as number[];
+        await new BPlusTree(100, false).toBinary(true, BinaryWriter.forArray(bytes));
+        tree = await createTree(bytes);
+
+        for (let v = 0; v < VALUES_PER_KEY; v++) {
+            for (let k = 0; k < KEYS.length; k++) {
+                const rp = recordPointer(k, v);
+                try {
+                    await tree.add(KEYS[k], rp);
+                }
+                catch (err) {
+                    // Tree needs to grow
+                    const rebuilt = [] as number[];
+                    await tree.rebuild(BinaryWriter.forArray(rebuilt), { fillFactor: 95, keepFreeSpace: true, increaseMaxEntries: true });
+                    tree = await createTree(rebuilt, tree.id);
+                    await tree.add(KEYS[k], rp);
+                }
+            }
+        }
+
+        // Make sure the test setup does what it is supposed to do: entries must use ext_data
+        const leaf = await tree.getFirstLeaf();
+        expect(leaf.entries.every(entry => typeof entry.extData === 'object')).toBeTrue();
+    });
+
+    it('loads ext_data values for "==" search', async () => {
+        const result = await tree.search('==', 'k3', { entries: true, values: true, count: true });
+        expect(result.keyCount).toEqual(1);
+        expect(result.valueCount).toEqual(VALUES_PER_KEY);
+        expect(result.values.length).toEqual(VALUES_PER_KEY);
+        expect(result.entries[0].values.length).toEqual(VALUES_PER_KEY);
+        expect(result.values.every(val => val.recordPointer[0] === 2)).toBeTrue();
+    });
+
+    it('loads ext_data values for range searches', async () => {
+        const result = await tree.search('>=', 'k2', { entries: true, values: true, count: true });
+        expect(result.keyCount).toEqual(4);
+        expect(result.valueCount).toEqual(4 * VALUES_PER_KEY);
+        expect(result.values.length).toEqual(4 * VALUES_PER_KEY);
+        expect(result.entries.map(entry => entry.key)).toEqual(['k2', 'k3', 'k4', 'k5']);
+    });
+
+    it('counts values without entries', async () => {
+        const result = await tree.search('!=', 'k1', { count: true });
+        expect(result.keyCount).toEqual(4);
+        expect(result.valueCount).toEqual(4 * VALUES_PER_KEY);
+    });
+
+    it('applies filter on ext_data values', async () => {
+        // Use half of the values of k2 and k4 as filter
+        const filterSource = await tree.search('in', ['k2', 'k4'], { entries: true });
+        const filter = filterSource.entries.map(entry => {
+            const copy = Object.create(Object.getPrototypeOf(entry)) as BinaryBPlusTreeLeafEntry;
+            Object.assign(copy, entry);
+            copy.values = entry.values.filter((_, i) => i % 2 === 0);
+            return copy;
+        });
+        const result = await tree.search('exists', undefined, { entries: true, values: true, count: true, filter });
+        expect(result.entries.map(entry => entry.key)).toEqual(['k2', 'k4']);
+        expect(result.valueCount).toEqual(VALUES_PER_KEY); // 2 * (VALUES_PER_KEY / 2)
+        expect(result.values.length).toEqual(VALUES_PER_KEY);
+    });
+
+    it('loads ext_data values for BlacklistingSearchOperator', async () => {
+        // Blacklist the values of k1 and k5, using record pointers
+        const blacklisted = [] as string[];
+        const op = new BlacklistingSearchOperator(entry => {
+            expect(entry.values.length).toEqual(VALUES_PER_KEY); // values must have been loaded
+            if (entry.key === 'k1' || entry.key === 'k5') {
+                blacklisted.push(entry.key);
+                return entry.values;
+            }
+        });
+        const result = await tree.search(op, undefined, { entries: true, values: true, count: true });
+        expect(blacklisted).toEqual(['k1', 'k5']);
+        expect(result.entries.map(entry => entry.key)).toEqual(['k2', 'k3', 'k4']);
+        expect(result.valueCount).toEqual(3 * VALUES_PER_KEY);
+        expect(result.values.length).toEqual(3 * VALUES_PER_KEY);
     });
 });
