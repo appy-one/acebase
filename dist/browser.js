@@ -198,7 +198,7 @@ class AceBaseBase extends simple_event_emitter_1.SimpleEventEmitter {
 }
 exports.AceBaseBase = AceBaseBase;
 
-},{"./data-reference":8,"./debug":10,"./optional-observable":14,"./simple-colors":21,"./simple-event-emitter":22,"./type-mappings":26}],2:[function(require,module,exports){
+},{"./data-reference":8,"./debug":10,"./optional-observable":14,"./simple-colors":25,"./simple-event-emitter":26,"./type-mappings":30}],2:[function(require,module,exports){
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.Api = void 0;
@@ -248,7 +248,7 @@ class Api extends simple_event_emitter_1.SimpleEventEmitter {
 }
 exports.Api = Api;
 
-},{"./simple-event-emitter":22}],3:[function(require,module,exports){
+},{"./simple-event-emitter":26}],3:[function(require,module,exports){
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.ascii85 = void 0;
@@ -331,6 +331,7 @@ exports.ascii85 = {
 "use strict";
 var _a, _b;
 Object.defineProperty(exports, "__esModule", { value: true });
+exports.default = fingerprint;
 const pad_1 = require("../pad");
 const env = typeof window === 'object' ? window : self, globalCount = Object.keys(env).length, mimeTypesLength = (_b = (_a = navigator.mimeTypes) === null || _a === void 0 ? void 0 : _a.length) !== null && _b !== void 0 ? _b : 0, clientId = (0, pad_1.default)((mimeTypesLength
     + navigator.userAgent.length).toString(36)
@@ -338,7 +339,6 @@ const env = typeof window === 'object' ? window : self, globalCount = Object.key
 function fingerprint() {
     return clientId;
 }
-exports.default = fingerprint;
 
 },{"../pad":6}],5:[function(require,module,exports){
 "use strict";
@@ -356,6 +356,7 @@ exports.default = fingerprint;
  * time biasing added by Ewout Stortenbeker for AceBase
  */
 Object.defineProperty(exports, "__esModule", { value: true });
+exports.default = cuid;
 const fingerprint_1 = require("./fingerprint");
 const pad_1 = require("./pad");
 let c = 0;
@@ -389,22 +390,22 @@ function cuid(timebias = 0) {
     random = randomBlock() + randomBlock();
     return letter + timestamp + counter + print + random;
 }
-exports.default = cuid;
 // Not using slugs, removed code
 
 },{"./fingerprint":4,"./pad":6}],6:[function(require,module,exports){
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
+exports.default = pad;
 function pad(num, size) {
     const s = '000000000' + num;
     return s.substr(s.length - size);
 }
-exports.default = pad;
 
 },{}],7:[function(require,module,exports){
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.OrderedCollectionProxy = exports.proxyAccess = exports.LiveDataProxy = void 0;
+exports.OrderedCollectionProxy = exports.LiveDataProxy = void 0;
+exports.proxyAccess = proxyAccess;
 const utils_1 = require("./utils");
 const data_reference_1 = require("./data-reference");
 const data_snapshot_1 = require("./data-snapshot");
@@ -1452,7 +1453,6 @@ function proxyAccess(proxiedValue) {
     }
     return proxiedValue;
 }
-exports.proxyAccess = proxyAccess;
 /**
  * Provides functionality to work with ordered collections through a live data proxy. Eliminates
  * the need for arrays to handle ordered data by adding a 'sort' properties to child objects in a
@@ -1634,7 +1634,7 @@ class OrderedCollectionProxy {
 }
 exports.OrderedCollectionProxy = OrderedCollectionProxy;
 
-},{"./data-reference":8,"./data-snapshot":9,"./id":11,"./optional-observable":14,"./path-info":16,"./path-reference":17,"./process":18,"./simple-event-emitter":22,"./utils":27}],8:[function(require,module,exports){
+},{"./data-reference":8,"./data-snapshot":9,"./id":11,"./optional-observable":14,"./path-info":16,"./path-reference":17,"./process":18,"./simple-event-emitter":26,"./utils":31}],8:[function(require,module,exports){
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.DataReferencesArray = exports.DataSnapshotsArray = exports.DataReferenceQuery = exports.DataReference = exports.QueryDataRetrievalOptions = exports.DataRetrievalOptions = void 0;
@@ -2713,7 +2713,7 @@ class DataReferencesArray extends Array {
 }
 exports.DataReferencesArray = DataReferencesArray;
 
-},{"./data-proxy":7,"./data-snapshot":9,"./id":11,"./optional-observable":14,"./path-info":16,"./subscription":24}],9:[function(require,module,exports){
+},{"./data-proxy":7,"./data-snapshot":9,"./id":11,"./optional-observable":14,"./path-info":16,"./subscription":28}],9:[function(require,module,exports){
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.MutationsDataSnapshot = exports.DataSnapshot = void 0;
@@ -2974,7 +2974,7 @@ Object.defineProperty(exports, "PartialArray", { enumerable: true, get: function
 const object_collection_1 = require("./object-collection");
 Object.defineProperty(exports, "ObjectCollection", { enumerable: true, get: function () { return object_collection_1.ObjectCollection; } });
 
-},{"./acebase-base":1,"./api":2,"./ascii85":3,"./data-proxy":7,"./data-reference":8,"./data-snapshot":9,"./debug":10,"./id":11,"./object-collection":13,"./partial-array":15,"./path-info":16,"./path-reference":17,"./schema":19,"./simple-cache":20,"./simple-colors":21,"./simple-event-emitter":22,"./simple-observable":23,"./subscription":24,"./transport":25,"./type-mappings":26,"./utils":27}],13:[function(require,module,exports){
+},{"./acebase-base":1,"./api":2,"./ascii85":3,"./data-proxy":7,"./data-reference":8,"./data-snapshot":9,"./debug":10,"./id":11,"./object-collection":13,"./partial-array":15,"./path-info":16,"./path-reference":17,"./schema":19,"./simple-cache":24,"./simple-colors":25,"./simple-event-emitter":26,"./simple-observable":27,"./subscription":28,"./transport":29,"./type-mappings":30,"./utils":31}],13:[function(require,module,exports){
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.ObjectCollection = void 0;
@@ -3029,7 +3029,8 @@ exports.ObjectCollection = ObjectCollection;
 },{"./id":11}],14:[function(require,module,exports){
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.setObservable = exports.getObservable = void 0;
+exports.getObservable = getObservable;
+exports.setObservable = setObservable;
 const simple_observable_1 = require("./simple-observable");
 const utils_1 = require("./utils");
 let _shimRequested = false;
@@ -3063,7 +3064,6 @@ function getObservable() {
     }
     throw new Error('RxJS Observable could not be loaded. ');
 }
-exports.getObservable = getObservable;
 function setObservable(Observable) {
     if (Observable === 'shim') {
         _observable = simple_observable_1.SimpleObservable;
@@ -3073,9 +3073,8 @@ function setObservable(Observable) {
         _observable = Observable;
     }
 }
-exports.setObservable = setObservable;
 
-},{"./simple-observable":23,"./utils":27,"rxjs":63}],15:[function(require,module,exports){
+},{"./simple-observable":27,"./utils":31,"rxjs":67}],15:[function(require,module,exports){
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.PartialArray = void 0;
@@ -3791,6 +3790,610 @@ exports.SchemaDefinition = SchemaDefinition;
 
 },{}],20:[function(require,module,exports){
 "use strict";
+var __createBinding = (this && this.__createBinding) || (Object.create ? (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    var desc = Object.getOwnPropertyDescriptor(m, k);
+    if (!desc || ("get" in desc ? !m.__esModule : desc.writable || desc.configurable)) {
+      desc = { enumerable: true, get: function() { return m[k]; } };
+    }
+    Object.defineProperty(o, k2, desc);
+}) : (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    o[k2] = m[k];
+}));
+var __exportStar = (this && this.__exportStar) || function(m, exports) {
+    for (var p in m) if (p !== "default" && !Object.prototype.hasOwnProperty.call(exports, p)) __createBinding(exports, m, p);
+};
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.detectSerializeVersion = void 0;
+__exportStar(require("./v1"), exports);
+__exportStar(require("./v2"), exports);
+/*
+    There are now 2 different serialization methods for transporting values.
+
+    v1:
+    The original version (v1) created an object with "map" and "val" properties.
+    The "map" property was made optional in v1.14.1 so they won't be present for values needing no serializing
+
+    v2:
+    The new version replaces serialized values inline by objects containing ".type" and ".val" properties.
+    This serializing method was introduced by `export` and `import` methods because they use streaming and
+    are unable to prepare type mappings up-front. This format is smaller in transmission (in many cases),
+    and easier to read and process.
+
+    original: { "date": (some date) }
+    v1 serialized: { "map": { "date": "date" }, "val": { date: "2022-04-22T07:49:23Z" } }
+    v2 serialized: { "date": { ".type": "date", ".val": "2022-04-22T07:49:23Z" } }
+
+    original: (some date)
+    v1 serialized: { "map": "date", "val": "2022-04-22T07:49:23Z" }
+    v2 serialized: { ".type": "date", ".val": "2022-04-22T07:49:23Z" }
+    comment: top level value that need serializing is wrapped in an object with ".type" and ".val". v1 is smaller in this case
+
+    original: 'some string'
+    v1 serialized: { "map": {}, "val": "some string" }
+    v2 serialized: "some string"
+    comment: primitive types such as strings don't need serializing and are returned as is in v2
+
+    original: { "date": (some date), "text": "Some string" }
+    v1 serialized: { "map": { "date": "date" }, "val": { date: "2022-04-22T07:49:23Z", "text": "Some string" } }
+    v2 serialized: { "date": { ".type": "date", ".val": "2022-04-22T07:49:23Z" }, "text": "Some string" }
+*/
+/**
+ * Function to detect the used serialization method with for the given object
+ * @param data
+ * @returns
+ */
+const detectSerializeVersion = (data) => {
+    if (typeof data !== 'object' || data === null) {
+        // This can only be v2, which allows primitive types to bypass serializing
+        return 2;
+    }
+    if ('map' in data && 'val' in data) {
+        return 1;
+    }
+    else if ('val' in data && Object.keys(data).length === 1) {
+        // If it's v1, 'val' will be the only key in the object because serialize2 adds ".version": 2 to the object to prevent confusion.
+        return 1;
+    }
+    return 2;
+};
+exports.detectSerializeVersion = detectSerializeVersion;
+
+},{"./v1":22,"./v2":23}],21:[function(require,module,exports){
+(function (setImmediate){(function (){
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.runAsync = exports.runSync = exports.DEFAULT_BATCH_SIZE = void 0;
+exports.DEFAULT_BATCH_SIZE = 1000;
+/**
+ * Yields control back to the event loop, allowing pending I/O and timers to run.
+ * Uses `setImmediate` when available (Node.js), falls back to `setTimeout`
+ */
+const yieldToEventLoop = () => new Promise(resolve => {
+    typeof setImmediate === 'function' ? setImmediate(resolve) : setTimeout(resolve, 0);
+});
+/**
+ * Runs a (de)serialization generator to completion synchronously, ignoring any yields
+ */
+const runSync = (generator) => {
+    let result = generator.next();
+    while (!result.done) {
+        result = generator.next();
+    }
+    return result.value;
+};
+exports.runSync = runSync;
+/**
+ * Runs a (de)serialization generator to completion, yielding to the event loop each time the generator yields
+ */
+const runAsync = async (generator) => {
+    let result = generator.next();
+    while (!result.done) {
+        await yieldToEventLoop();
+        result = generator.next();
+    }
+    return result.value;
+};
+exports.runAsync = runAsync;
+
+}).call(this)}).call(this,require("timers").setImmediate)
+},{"timers":69}],22:[function(require,module,exports){
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.deserializeAsync = exports.deserialize = exports.serializeAsync = exports.serialize = void 0;
+const path_reference_1 = require("../path-reference");
+const utils_1 = require("../utils");
+const ascii85_1 = require("../ascii85");
+const path_info_1 = require("../path-info");
+const partial_array_1 = require("../partial-array");
+const runner_1 = require("./runner");
+/**
+ * Determines whether a value can be copied as-is, without serializing
+ */
+const isPrimitive = (val) => (typeof val !== 'object' || val === null) && typeof val !== 'bigint';
+/**
+ * Iterative (non-recursive) serialization of a value. Creates a serialized copy of the object (functions are skipped,
+ * typed arrays are converted to binary) while collecting type mappings. Yields after every `batchSize` processed values
+ * so the caller can decide to give the event loop a chance to run.
+ */
+function* serializeIterator(obj, batchSize) {
+    var _a;
+    if ((0, utils_1.hasArrayBuffer)(obj)) {
+        obj = (0, utils_1.getArrayBufferFromTypedArray)(obj);
+    }
+    if (obj === null || typeof obj !== 'object' || obj instanceof Date || obj instanceof ArrayBuffer || obj instanceof path_reference_1.PathReference || obj instanceof RegExp) {
+        // Single value
+        const ser = yield* serializeIterator({ value: obj }, batchSize);
+        return {
+            map: (_a = ser.map) === null || _a === void 0 ? void 0 : _a.value,
+            val: ser.val.value,
+        };
+    }
+    const mappings = {};
+    const root = { val: undefined };
+    const stack = [{ val: obj, target: root, key: 'val', path: '', parent: null }];
+    let count = 0;
+    while (stack.length > 0) {
+        const task = stack.pop();
+        const { val, target, key, path } = task;
+        if (typeof val === 'bigint') {
+            target[key] = val.toString();
+            mappings[path] = 'bigint';
+        }
+        else if (val instanceof Date) {
+            // serialize date to UTC string
+            target[key] = val.toISOString();
+            mappings[path] = 'date';
+        }
+        else if (val instanceof ArrayBuffer) {
+            // Serialize binary data with ascii85
+            target[key] = ascii85_1.ascii85.encode(val);
+            mappings[path] = 'binary';
+        }
+        else if (val instanceof path_reference_1.PathReference) {
+            target[key] = val.path;
+            mappings[path] = 'reference';
+        }
+        else if (val instanceof RegExp) {
+            // Queries using the 'matches' filter with a regular expression can now also be used on remote db's
+            target[key] = { pattern: val.source, flags: val.flags };
+            mappings[path] = 'regexp';
+        }
+        else {
+            // Object, array or partial array: create a copy and process its children
+            (0, utils_1.assertNotDataSnapshot)(val);
+            const copy = val instanceof Array ? [] : val instanceof partial_array_1.PartialArray ? new partial_array_1.PartialArray() : {};
+            target[key] = copy;
+            if (val instanceof partial_array_1.PartialArray) {
+                mappings[path] = 'array';
+            }
+            const children = [];
+            for (const childKey of Object.keys(val)) {
+                let childVal = val[childKey];
+                if (typeof childVal === 'function') {
+                    continue; // skip functions
+                }
+                if (typeof childVal === 'object' && childVal !== null) {
+                    for (let t = task; t !== null; t = t.parent) {
+                        if (t.val === childVal) {
+                            throw new ReferenceError('object contains a circular reference');
+                        }
+                    }
+                    if ((0, utils_1.hasArrayBuffer)(childVal)) {
+                        childVal = (0, utils_1.getArrayBufferFromTypedArray)(childVal);
+                    }
+                }
+                if (isPrimitive(childVal)) {
+                    copy[childKey] = childVal;
+                }
+                else {
+                    copy[childKey] = undefined; // Placeholder to preserve property order
+                    const childPath = path.length === 0 ? childKey : `${path}/${childKey}`;
+                    children.push({ val: childVal, target: copy, key: childKey, path: childPath, parent: task });
+                }
+                if (++count >= batchSize) {
+                    count = 0;
+                    yield;
+                }
+            }
+            // Push in reverse order so children are processed in their original order (depth first),
+            // which keeps the order of the generated mappings the same as a recursive approach
+            for (let i = children.length - 1; i >= 0; i--) {
+                stack.push(children[i]);
+            }
+        }
+        if (++count >= batchSize) {
+            count = 0;
+            yield;
+        }
+    }
+    const serialized = { val: root.val };
+    if (Object.keys(mappings).length > 0) {
+        serialized.map = mappings;
+    }
+    return serialized;
+}
+const deserializeValue = (type, val) => {
+    if (type === 'date') {
+        // Date was serialized as a string (UTC)
+        return new Date(val);
+    }
+    else if (type === 'binary') {
+        // ascii85 encoded binary data
+        return ascii85_1.ascii85.decode(val);
+    }
+    else if (type === 'reference') {
+        return new path_reference_1.PathReference(val);
+    }
+    else if (type === 'regexp') {
+        return new RegExp(val.pattern, val.flags);
+    }
+    else if (type === 'array') {
+        return new partial_array_1.PartialArray(val);
+    }
+    else if (type === 'bigint') {
+        return BigInt(val);
+    }
+    return val;
+};
+/**
+ * Deserializes the given data in place by processing its type mappings.
+ * Yields after every `batchSize` processed mappings so the caller can decide to give the event loop a chance to run.
+ */
+function* deserializeIterator(data, batchSize) {
+    if (data.map === null || typeof data.map === 'undefined') {
+        if (typeof data.val === 'undefined') {
+            throw new Error('serialized value must have a val property');
+        }
+        return data.val;
+    }
+    if (typeof data.map === 'string') {
+        // Single value
+        return deserializeValue(data.map, data.val);
+    }
+    let count = 0;
+    for (const path of Object.keys(data.map)) {
+        const type = data.map[path];
+        const keys = path_info_1.PathInfo.getPathKeys(path);
+        let parent = data;
+        let key = 'val';
+        let val = data.val;
+        keys.forEach(k => {
+            key = k;
+            parent = val;
+            val = val[key]; // If an error occurs here, there's something wrong with the calling code...
+        });
+        parent[key] = deserializeValue(type, val);
+        if (++count >= batchSize) {
+            count = 0;
+            yield;
+        }
+    }
+    return data.val;
+}
+/**
+ * Original serialization method using global `map` and `val` properties
+ * @param data
+ * @returns
+ */
+const serialize = (obj) => {
+    return (0, runner_1.runSync)(serializeIterator(obj, Infinity));
+};
+exports.serialize = serialize;
+/**
+ * Async version of `serialize`, periodically yields to the event loop so serializing large objects does not block it.
+ * NOTE: do not modify `obj` while serialization is in progress
+ * @param obj
+ * @param options
+ * @returns
+ */
+const serializeAsync = (obj, options) => {
+    var _a;
+    return (0, runner_1.runAsync)(serializeIterator(obj, (_a = options === null || options === void 0 ? void 0 : options.batchSize) !== null && _a !== void 0 ? _a : runner_1.DEFAULT_BATCH_SIZE));
+};
+exports.serializeAsync = serializeAsync;
+/**
+ * Original deserialization method using global `map` and `val` properties
+ * @param data
+ * @returns
+ */
+const deserialize = (data) => {
+    return (0, runner_1.runSync)(deserializeIterator(data, Infinity));
+};
+exports.deserialize = deserialize;
+/**
+ * Async version of `deserialize`, periodically yields to the event loop so deserializing data with many
+ * mapped values does not block it. NOTE: like `deserialize`, this deserializes `data` in place. Do not modify `data`
+ * while deserialization is in progress
+ * @param data
+ * @param options
+ * @returns
+ */
+const deserializeAsync = (data, options) => {
+    var _a;
+    return (0, runner_1.runAsync)(deserializeIterator(data, (_a = options === null || options === void 0 ? void 0 : options.batchSize) !== null && _a !== void 0 ? _a : runner_1.DEFAULT_BATCH_SIZE));
+};
+exports.deserializeAsync = deserializeAsync;
+
+},{"../ascii85":3,"../partial-array":15,"../path-info":16,"../path-reference":17,"../utils":31,"./runner":21}],23:[function(require,module,exports){
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.deserialize2Async = exports.deserialize2 = exports.serialize2Async = exports.serialize2 = void 0;
+const path_reference_1 = require("../path-reference");
+const ascii85_1 = require("../ascii85");
+const partial_array_1 = require("../partial-array");
+const runner_1 = require("./runner");
+/**
+ * Determines whether a value can be stored as-is, without (de)serializing
+ */
+const isPrimitive = (val) => (typeof val !== 'object' || val === null) && typeof val !== 'bigint';
+/**
+ * Iterative (non-recursive) serialization of a value. Yields after every `batchSize` processed values
+ * so the caller can decide to give the event loop a chance to run.
+ */
+function* serializeIterator(obj, batchSize) {
+    const root = {};
+    const stack = [{ val: obj, target: root, key: 'value' }];
+    let count = 0;
+    // Queues child value for processing, or stores it directly if no processing is needed.
+    // Always assigns target[key] immediately so property order of the copy matches the source
+    const addChild = (val, target, key) => {
+        if (isPrimitive(val)) {
+            target[key] = val;
+        }
+        else {
+            target[key] = undefined; // Placeholder to preserve property order
+            stack.push({ val, target, key });
+        }
+    };
+    while (stack.length > 0) {
+        const { val, target, key } = stack.pop();
+        if (typeof val === 'bigint') {
+            // serialize bigint to string
+            target[key] = {
+                '.type': 'bigint',
+                '.val': val.toString(),
+            };
+        }
+        else if (val instanceof Date) {
+            // serialize date to UTC string
+            target[key] = {
+                '.type': 'date',
+                '.val': val.toISOString(),
+            };
+        }
+        else if (val instanceof ArrayBuffer) {
+            // Serialize binary data with ascii85
+            target[key] = {
+                '.type': 'binary',
+                '.val': ascii85_1.ascii85.encode(val),
+            };
+        }
+        else if (val instanceof path_reference_1.PathReference) {
+            target[key] = {
+                '.type': 'reference',
+                '.val': val.path,
+            };
+        }
+        else if (val instanceof RegExp) {
+            // Queries using the 'matches' filter with a regular expression can now also be used on remote db's
+            target[key] = {
+                '.type': 'regexp',
+                '.val': `/${val.source}/${val.flags}`,
+            };
+        }
+        else if (typeof val === 'object' && val !== null) {
+            if (val instanceof Array) {
+                const copy = [];
+                target[key] = copy;
+                for (let i = 0; i < val.length; i++) {
+                    addChild(val[i], copy, i);
+                    if (++count >= batchSize) {
+                        count = 0;
+                        yield;
+                    }
+                }
+            }
+            else {
+                const copy = {};
+                target[key] = copy;
+                if (val instanceof partial_array_1.PartialArray) {
+                    // Mark the object as partial ("sparse") array
+                    copy['.type'] = 'array';
+                }
+                for (const prop in val) {
+                    addChild(val[prop], copy, prop);
+                    if (++count >= batchSize) {
+                        count = 0;
+                        yield;
+                    }
+                }
+            }
+        }
+        else {
+            // Primitive value. Don't serialize
+            target[key] = val;
+        }
+        if (++count >= batchSize) {
+            count = 0;
+            yield;
+        }
+    }
+    const serialized = root.value;
+    if (serialized !== null && typeof serialized === 'object' && 'val' in serialized && Object.keys(serialized).length === 1) {
+        // acebase-core v1.14.1 made the 'map' property optional.
+        // This v2 serialized object might be confused with a v1 without mappings, because it only has a "val" property
+        // To prevent this, mark the serialized object with version 2
+        serialized['.version'] = 2;
+    }
+    return serialized;
+}
+/**
+ * Deserializes a value with a `.type` property that has no children (bigint, date, binary, reference, regexp)
+ */
+const deserializeTypedValue = (data, dataType) => {
+    if (dataType === 'bigint') {
+        const val = data['.val'];
+        return BigInt(val);
+    }
+    else if (dataType === 'date') {
+        // Date was serialized as a string (UTC)
+        const val = data['.val'];
+        return new Date(val);
+    }
+    else if (dataType === 'binary') {
+        // ascii85 encoded binary data
+        const val = data['.val'];
+        return ascii85_1.ascii85.decode(val);
+    }
+    else if (dataType === 'reference') {
+        const val = data['.val'];
+        return new path_reference_1.PathReference(val);
+    }
+    else if (dataType === 'regexp') {
+        const val = data['.val'];
+        if (typeof val === 'string') {
+            // serialized as '/(pattern)/flags'
+            const match = /^\/(.*)\/([a-z]+)$/.exec(val);
+            if (!match) {
+                throw new Error(`Unable to deserialize regexp with invalid pattern "${val}"`);
+            }
+            return new RegExp(match[1], match[2]);
+        }
+        // serialized as object with pattern & flags properties
+        return new RegExp(val.pattern, val.flags);
+    }
+    throw new Error(`Unknown data type "${data['.type']}" in serialized value`);
+};
+/**
+ * Iterative (non-recursive) deserialization of a value. Yields after every `batchSize` processed values
+ * so the caller can decide to give the event loop a chance to run.
+ */
+function* deserializeIterator(data, batchSize) {
+    const root = {};
+    const stack = [{ val: data, target: root, key: 'value' }];
+    let count = 0;
+    // Queues child value for processing, or stores it directly if no processing is needed.
+    // Always assigns target[key] immediately so property order of the copy matches the source
+    const addChild = (val, target, key) => {
+        if (typeof val !== 'object' || val === null) {
+            target[key] = val;
+        }
+        else {
+            target[key] = undefined; // Placeholder to preserve property order
+            stack.push({ val, target, key });
+        }
+    };
+    while (stack.length > 0) {
+        const { val, target, key } = stack.pop();
+        if (typeof val !== 'object' || val === null) {
+            // primitive value, not serialized
+            target[key] = val;
+        }
+        else if (typeof val['.type'] === 'undefined') {
+            // No type given: this is a plain object or array
+            if (val instanceof Array) {
+                // Plain array, deserialize items into a copy
+                const copy = [];
+                target[key] = copy;
+                for (let i = 0; i < val.length; i++) {
+                    addChild(val[i], copy, i);
+                    if (++count >= batchSize) {
+                        count = 0;
+                        yield;
+                    }
+                }
+            }
+            else {
+                // Plain object, deserialize properties into a copy
+                const copy = {};
+                target[key] = copy;
+                for (const prop in val) {
+                    addChild(val[prop], copy, prop);
+                    if (++count >= batchSize) {
+                        count = 0;
+                        yield;
+                    }
+                }
+            }
+        }
+        else if (typeof val['.type'] === 'string') {
+            const dataType = val['.type'].toLowerCase();
+            if (dataType === 'array') {
+                // partial ("sparse") array, deserialize children into a PartialArray
+                const copy = new partial_array_1.PartialArray();
+                target[key] = copy;
+                for (const index in val) {
+                    if (index === '.type') {
+                        continue;
+                    }
+                    addChild(val[index], copy, index);
+                    if (++count >= batchSize) {
+                        count = 0;
+                        yield;
+                    }
+                }
+            }
+            else {
+                target[key] = deserializeTypedValue(val, dataType);
+            }
+        }
+        else {
+            throw new Error(`Unknown data type "${val['.type']}" in serialized value`);
+        }
+        if (++count >= batchSize) {
+            count = 0;
+            yield;
+        }
+    }
+    return root.value;
+}
+/**
+ * New serialization method using inline `.type` and `.val` properties
+ * @param obj
+ * @returns
+ */
+const serialize2 = (obj) => {
+    return (0, runner_1.runSync)(serializeIterator(obj, Infinity));
+};
+exports.serialize2 = serialize2;
+/**
+ * Async version of `serialize2`, periodically yields to the event loop so serializing large objects does not block it.
+ * NOTE: do not modify `obj` while serialization is in progress
+ * @param obj
+ * @param options
+ * @returns
+ */
+const serialize2Async = (obj, options) => {
+    var _a;
+    return (0, runner_1.runAsync)(serializeIterator(obj, (_a = options === null || options === void 0 ? void 0 : options.batchSize) !== null && _a !== void 0 ? _a : runner_1.DEFAULT_BATCH_SIZE));
+};
+exports.serialize2Async = serialize2Async;
+/**
+ * New deserialization method using inline `.type` and `.val` properties
+ * @param obj
+ * @returns
+ */
+const deserialize2 = (data) => {
+    return (0, runner_1.runSync)(deserializeIterator(data, Infinity));
+};
+exports.deserialize2 = deserialize2;
+/**
+ * Async version of `deserialize2`, periodically yields to the event loop so deserializing large objects does not block it.
+ * NOTE: do not modify `data` while deserialization is in progress
+ * @param data
+ * @param options
+ * @returns
+ */
+const deserialize2Async = (data, options) => {
+    var _a;
+    return (0, runner_1.runAsync)(deserializeIterator(data, (_a = options === null || options === void 0 ? void 0 : options.batchSize) !== null && _a !== void 0 ? _a : runner_1.DEFAULT_BATCH_SIZE));
+};
+exports.deserialize2Async = deserialize2Async;
+
+},{"../ascii85":3,"../partial-array":15,"../path-reference":17,"./runner":21}],24:[function(require,module,exports){
+"use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.SimpleCache = void 0;
 const utils_1 = require("./utils");
@@ -3873,10 +4476,13 @@ class SimpleCache {
 }
 exports.SimpleCache = SimpleCache;
 
-},{"./utils":27}],21:[function(require,module,exports){
+},{"./utils":31}],25:[function(require,module,exports){
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.Colorize = exports.SetColorsEnabled = exports.ColorsSupported = exports.ColorStyle = void 0;
+exports.ColorStyle = void 0;
+exports.ColorsSupported = ColorsSupported;
+exports.SetColorsEnabled = SetColorsEnabled;
+exports.Colorize = Colorize;
 const process_1 = require("./process");
 // See from https://en.wikipedia.org/wiki/ANSI_escape_code
 const FontCode = {
@@ -3896,7 +4502,7 @@ const ColorCode = {
     blue: 34,
     magenta: 35,
     cyan: 36,
-    white: 37,
+    white: 37, // Light grey
     grey: 90,
     // Bright colors:
     brightRed: 91,
@@ -3954,7 +4560,7 @@ var ColorStyle;
     ColorStyle["bgCyan"] = "bgCyan";
     ColorStyle["bgWhite"] = "bgWhite";
     ColorStyle["bgGrey"] = "bgGrey";
-})(ColorStyle = exports.ColorStyle || (exports.ColorStyle = {}));
+})(ColorStyle || (exports.ColorStyle = ColorStyle = {}));
 function ColorsSupported() {
     // Checks for basic color support
     if (typeof process_1.default === 'undefined' || !process_1.default.stdout || !process_1.default.env || !process_1.default.platform || process_1.default.platform === 'browser') {
@@ -3981,12 +4587,10 @@ function ColorsSupported() {
     }
     return false;
 }
-exports.ColorsSupported = ColorsSupported;
 let _enabled = ColorsSupported();
 function SetColorsEnabled(enabled) {
     _enabled = ColorsSupported() && enabled;
 }
-exports.SetColorsEnabled = SetColorsEnabled;
 function Colorize(str, style) {
     if (!_enabled) {
         return str;
@@ -4022,12 +4626,11 @@ function Colorize(str, style) {
     // return open + str + close;
     return str.split('\n').map(line => open + line + close).join('\n');
 }
-exports.Colorize = Colorize;
 String.prototype.colorize = function (style) {
     return Colorize(this, style);
 };
 
-},{"./process":18}],22:[function(require,module,exports){
+},{"./process":18}],26:[function(require,module,exports){
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.SimpleEventEmitter = void 0;
@@ -4110,7 +4713,7 @@ class SimpleEventEmitter {
 }
 exports.SimpleEventEmitter = SimpleEventEmitter;
 
-},{}],23:[function(require,module,exports){
+},{}],27:[function(require,module,exports){
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.SimpleObservable = void 0;
@@ -4158,7 +4761,7 @@ class SimpleObservable {
 }
 exports.SimpleObservable = SimpleObservable;
 
-},{}],24:[function(require,module,exports){
+},{}],28:[function(require,module,exports){
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.EventStream = exports.EventPublisher = exports.EventSubscription = void 0;
@@ -4345,343 +4948,26 @@ class EventStream {
 }
 exports.EventStream = EventStream;
 
-},{}],25:[function(require,module,exports){
+},{}],29:[function(require,module,exports){
 "use strict";
+var __createBinding = (this && this.__createBinding) || (Object.create ? (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    var desc = Object.getOwnPropertyDescriptor(m, k);
+    if (!desc || ("get" in desc ? !m.__esModule : desc.writable || desc.configurable)) {
+      desc = { enumerable: true, get: function() { return m[k]; } };
+    }
+    Object.defineProperty(o, k2, desc);
+}) : (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    o[k2] = m[k];
+}));
+var __exportStar = (this && this.__exportStar) || function(m, exports) {
+    for (var p in m) if (p !== "default" && !Object.prototype.hasOwnProperty.call(exports, p)) __createBinding(exports, m, p);
+};
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.deserialize2 = exports.serialize2 = exports.serialize = exports.detectSerializeVersion = exports.deserialize = void 0;
-const path_reference_1 = require("./path-reference");
-const utils_1 = require("./utils");
-const ascii85_1 = require("./ascii85");
-const path_info_1 = require("./path-info");
-const partial_array_1 = require("./partial-array");
-/*
-    There are now 2 different serialization methods for transporting values.
+__exportStar(require("./serialization/index"), exports);
 
-    v1:
-    The original version (v1) created an object with "map" and "val" properties.
-    The "map" property was made optional in v1.14.1 so they won't be present for values needing no serializing
-
-    v2:
-    The new version replaces serialized values inline by objects containing ".type" and ".val" properties.
-    This serializing method was introduced by `export` and `import` methods because they use streaming and
-    are unable to prepare type mappings up-front. This format is smaller in transmission (in many cases),
-    and easier to read and process.
-
-    original: { "date": (some date) }
-    v1 serialized: { "map": { "date": "date" }, "val": { date: "2022-04-22T07:49:23Z" } }
-    v2 serialized: { "date": { ".type": "date", ".val": "2022-04-22T07:49:23Z" } }
-
-    original: (some date)
-    v1 serialized: { "map": "date", "val": "2022-04-22T07:49:23Z" }
-    v2 serialized: { ".type": "date", ".val": "2022-04-22T07:49:23Z" }
-    comment: top level value that need serializing is wrapped in an object with ".type" and ".val". v1 is smaller in this case
-
-    original: 'some string'
-    v1 serialized: { "map": {}, "val": "some string" }
-    v2 serialized: "some string"
-    comment: primitive types such as strings don't need serializing and are returned as is in v2
-
-    original: { "date": (some date), "text": "Some string" }
-    v1 serialized: { "map": { "date": "date" }, "val": { date: "2022-04-22T07:49:23Z", "text": "Some string" } }
-    v2 serialized: { "date": { ".type": "date", ".val": "2022-04-22T07:49:23Z" }, "text": "Some string" }
-*/
-/**
- * Original deserialization method using global `map` and `val` properties
- * @param data
- * @returns
- */
-const deserialize = (data) => {
-    if (data.map === null || typeof data.map === 'undefined') {
-        if (typeof data.val === 'undefined') {
-            throw new Error('serialized value must have a val property');
-        }
-        return data.val;
-    }
-    const deserializeValue = (type, val) => {
-        if (type === 'date') {
-            // Date was serialized as a string (UTC)
-            return new Date(val);
-        }
-        else if (type === 'binary') {
-            // ascii85 encoded binary data
-            return ascii85_1.ascii85.decode(val);
-        }
-        else if (type === 'reference') {
-            return new path_reference_1.PathReference(val);
-        }
-        else if (type === 'regexp') {
-            return new RegExp(val.pattern, val.flags);
-        }
-        else if (type === 'array') {
-            return new partial_array_1.PartialArray(val);
-        }
-        else if (type === 'bigint') {
-            return BigInt(val);
-        }
-        return val;
-    };
-    if (typeof data.map === 'string') {
-        // Single value
-        return deserializeValue(data.map, data.val);
-    }
-    Object.keys(data.map).forEach(path => {
-        const type = data.map[path];
-        const keys = path_info_1.PathInfo.getPathKeys(path);
-        let parent = data;
-        let key = 'val';
-        let val = data.val;
-        keys.forEach(k => {
-            key = k;
-            parent = val;
-            val = val[key]; // If an error occurs here, there's something wrong with the calling code...
-        });
-        parent[key] = deserializeValue(type, val);
-    });
-    return data.val;
-};
-exports.deserialize = deserialize;
-/**
- * Function to detect the used serialization method with for the given object
- * @param data
- * @returns
- */
-const detectSerializeVersion = (data) => {
-    if (typeof data !== 'object' || data === null) {
-        // This can only be v2, which allows primitive types to bypass serializing
-        return 2;
-    }
-    if ('map' in data && 'val' in data) {
-        return 1;
-    }
-    else if ('val' in data) {
-        // If it's v1, 'val' will be the only key in the object because serialize2 adds ".version": 2 to the object to prevent confusion.
-        if (Object.keys(data).length > 1) {
-            return 2;
-        }
-        return 1;
-    }
-    return 2;
-};
-exports.detectSerializeVersion = detectSerializeVersion;
-/**
- * Original serialization method using global `map` and `val` properties
- * @param data
- * @returns
- */
-const serialize = (obj) => {
-    var _a;
-    // Recursively find dates and binary data
-    if (obj === null || typeof obj !== 'object' || obj instanceof Date || obj instanceof ArrayBuffer || obj instanceof path_reference_1.PathReference || obj instanceof RegExp) {
-        // Single value
-        const ser = (0, exports.serialize)({ value: obj });
-        return {
-            map: (_a = ser.map) === null || _a === void 0 ? void 0 : _a.value,
-            val: ser.val.value,
-        };
-    }
-    obj = (0, utils_1.cloneObject)(obj); // Make sure we don't alter the original object
-    const process = (obj, mappings, prefix) => {
-        if (obj instanceof partial_array_1.PartialArray) {
-            mappings[prefix] = 'array';
-        }
-        Object.keys(obj).forEach(key => {
-            const val = obj[key];
-            const path = prefix.length === 0 ? key : `${prefix}/${key}`;
-            if (typeof val === 'bigint') {
-                obj[key] = val.toString();
-                mappings[path] = 'bigint';
-            }
-            else if (val instanceof Date) {
-                // serialize date to UTC string
-                obj[key] = val.toISOString();
-                mappings[path] = 'date';
-            }
-            else if (val instanceof ArrayBuffer) {
-                // Serialize binary data with ascii85
-                obj[key] = ascii85_1.ascii85.encode(val); //ascii85.encode(Buffer.from(val)).toString();
-                mappings[path] = 'binary';
-            }
-            else if (val instanceof path_reference_1.PathReference) {
-                obj[key] = val.path;
-                mappings[path] = 'reference';
-            }
-            else if (val instanceof RegExp) {
-                // Queries using the 'matches' filter with a regular expression can now also be used on remote db's
-                obj[key] = { pattern: val.source, flags: val.flags };
-                mappings[path] = 'regexp';
-            }
-            else if (typeof val === 'object' && val !== null) {
-                process(val, mappings, path);
-            }
-        });
-    };
-    const mappings = {};
-    process(obj, mappings, '');
-    const serialized = { val: obj };
-    if (Object.keys(mappings).length > 0) {
-        serialized.map = mappings;
-    }
-    return serialized;
-};
-exports.serialize = serialize;
-/**
- * New serialization method using inline `.type` and `.val` properties
- * @param obj
- * @returns
- */
-const serialize2 = (obj) => {
-    // Recursively find data that needs serializing
-    const getSerializedValue = (val) => {
-        if (typeof val === 'bigint') {
-            // serialize bigint to string
-            return {
-                '.type': 'bigint',
-                '.val': val.toString(),
-            };
-        }
-        else if (val instanceof Date) {
-            // serialize date to UTC string
-            return {
-                '.type': 'date',
-                '.val': val.toISOString(),
-            };
-        }
-        else if (val instanceof ArrayBuffer) {
-            // Serialize binary data with ascii85
-            return {
-                '.type': 'binary',
-                '.val': ascii85_1.ascii85.encode(val),
-            };
-        }
-        else if (val instanceof path_reference_1.PathReference) {
-            return {
-                '.type': 'reference',
-                '.val': val.path,
-            };
-        }
-        else if (val instanceof RegExp) {
-            // Queries using the 'matches' filter with a regular expression can now also be used on remote db's
-            return {
-                '.type': 'regexp',
-                '.val': `/${val.source}/${val.flags}`, // new: shorter
-                // '.val': {
-                //     pattern: val.source,
-                //     flags: val.flags
-                // }
-            };
-        }
-        else if (typeof val === 'object' && val !== null) {
-            if (val instanceof Array) {
-                const copy = [];
-                for (let i = 0; i < val.length; i++) {
-                    copy[i] = getSerializedValue(val[i]);
-                }
-                return copy;
-            }
-            else {
-                const copy = {}; //val instanceof Array ? [] : {} as SerializedValueV2;
-                if (val instanceof partial_array_1.PartialArray) {
-                    // Mark the object as partial ("sparse") array
-                    copy['.type'] = 'array';
-                }
-                for (const prop in val) {
-                    copy[prop] = getSerializedValue(val[prop]);
-                }
-                return copy;
-            }
-        }
-        else {
-            // Primitive value. Don't serialize
-            return val;
-        }
-    };
-    const serialized = getSerializedValue(obj);
-    if (serialized !== null && typeof serialized === 'object' && 'val' in serialized && Object.keys(serialized).length === 1) {
-        // acebase-core v1.14.1 made the 'map' property optional.
-        // This v2 serialized object might be confused with a v1 without mappings, because it only has a "val" property
-        // To prevent this, mark the serialized object with version 2
-        serialized['.version'] = 2;
-    }
-    return serialized;
-};
-exports.serialize2 = serialize2;
-/**
- * New deserialization method using inline `.type` and `.val` properties
- * @param obj
- * @returns
- */
-const deserialize2 = (data) => {
-    if (typeof data !== 'object' || data === null) {
-        // primitive value, not serialized
-        return data;
-    }
-    if (typeof data['.type'] === 'undefined') {
-        // No type given: this is a plain object or array
-        if (data instanceof Array) {
-            // Plain array, deserialize items into a copy
-            const copy = [];
-            const arr = data;
-            for (let i = 0; i < arr.length; i++) {
-                copy.push((0, exports.deserialize2)(arr[i]));
-            }
-            return copy;
-        }
-        else {
-            // Plain object, deserialize properties into a copy
-            const copy = {};
-            const obj = data;
-            for (const prop in obj) {
-                copy[prop] = (0, exports.deserialize2)(obj[prop]);
-            }
-            return copy;
-        }
-    }
-    else if (typeof data['.type'] === 'string') {
-        const dataType = data['.type'].toLowerCase();
-        if (dataType === 'bigint') {
-            const val = data['.val'];
-            return BigInt(val);
-        }
-        else if (dataType === 'array') {
-            // partial ("sparse") array, deserialize children into a copy
-            const arr = data;
-            const copy = {};
-            for (const index in arr) {
-                copy[index] = (0, exports.deserialize2)(arr[index]);
-            }
-            delete copy['.type'];
-            return new partial_array_1.PartialArray(copy);
-        }
-        else if (dataType === 'date') {
-            // Date was serialized as a string (UTC)
-            const val = data['.val'];
-            return new Date(val);
-        }
-        else if (dataType === 'binary') {
-            // ascii85 encoded binary data
-            const val = data['.val'];
-            return ascii85_1.ascii85.decode(val);
-        }
-        else if (dataType === 'reference') {
-            const val = data['.val'];
-            return new path_reference_1.PathReference(val);
-        }
-        else if (dataType === 'regexp') {
-            const val = data['.val'];
-            if (typeof val === 'string') {
-                // serialized as '/(pattern)/flags'
-                const match = /^\/(.*)\/([a-z]+)$/.exec(val);
-                return new RegExp(match[1], match[2]);
-            }
-            // serialized as object with pattern & flags properties
-            return new RegExp(val.pattern, val.flags);
-        }
-    }
-    throw new Error(`Unknown data type "${data['.type']}" in serialized value`);
-};
-exports.deserialize2 = deserialize2;
-
-},{"./ascii85":3,"./partial-array":15,"./path-info":16,"./path-reference":17,"./utils":27}],26:[function(require,module,exports){
+},{"./serialization/index":20}],30:[function(require,module,exports){
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.TypeMappings = void 0;
@@ -5003,11 +5289,26 @@ class TypeMappings {
 }
 exports.TypeMappings = TypeMappings;
 
-},{"./data-reference":8,"./data-snapshot":9,"./path-info":16,"./utils":27}],27:[function(require,module,exports){
+},{"./data-reference":8,"./data-snapshot":9,"./path-info":16,"./utils":31}],31:[function(require,module,exports){
 (function (global,Buffer){(function (){
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.getGlobalObject = exports.defer = exports.getChildValues = exports.getMutations = exports.compareValues = exports.ObjectDifferences = exports.valuesAreEqual = exports.cloneObject = exports.concatTypedArrays = exports.decodeString = exports.encodeString = exports.bytesToBigint = exports.bigintToBytes = exports.bytesToNumber = exports.numberToBytes = void 0;
+exports.ObjectDifferences = exports.bytesToBigint = exports.bigintToBytes = void 0;
+exports.numberToBytes = numberToBytes;
+exports.bytesToNumber = bytesToNumber;
+exports.encodeString = encodeString;
+exports.decodeString = decodeString;
+exports.concatTypedArrays = concatTypedArrays;
+exports.assertNotDataSnapshot = assertNotDataSnapshot;
+exports.getArrayBufferFromTypedArray = getArrayBufferFromTypedArray;
+exports.hasArrayBuffer = hasArrayBuffer;
+exports.cloneObject = cloneObject;
+exports.valuesAreEqual = valuesAreEqual;
+exports.compareValues = compareValues;
+exports.getMutations = getMutations;
+exports.getChildValues = getChildValues;
+exports.defer = defer;
+exports.getGlobalObject = getGlobalObject;
 const path_reference_1 = require("./path-reference");
 const process_1 = require("./process");
 const partial_array_1 = require("./partial-array");
@@ -5017,7 +5318,6 @@ function numberToBytes(number) {
     view.setFloat64(0, number);
     return new Array(...bytes);
 }
-exports.numberToBytes = numberToBytes;
 function bytesToNumber(bytes) {
     const length = Array.isArray(bytes) ? bytes.length : bytes.byteLength;
     if (length !== 8) {
@@ -5028,7 +5328,6 @@ function bytesToNumber(bytes) {
     const nr = view.getFloat64(0);
     return nr;
 }
-exports.bytesToNumber = bytesToNumber;
 const hasBigIntSupport = (() => {
     try {
         return typeof BigInt(0) === 'bigint';
@@ -5152,7 +5451,6 @@ function encodeString(str) {
         return new Uint8Array(arr);
     }
 }
-exports.encodeString = encodeString;
 /**
  * Converts a utf-8 encoded buffer to string
  */
@@ -5187,7 +5485,7 @@ function decodeString(buffer) {
             const typedArray = buffer;
             buffer = new Uint8Array(typedArray.buffer, typedArray.byteOffset, typedArray.byteLength);
         }
-        if (buffer instanceof Buffer || buffer instanceof Array || buffer instanceof Uint8Array) {
+        if (buffer instanceof Array || buffer instanceof Uint8Array) {
             let str = '';
             for (let i = 0; i < buffer.length; i++) {
                 let code = buffer[i];
@@ -5234,38 +5532,54 @@ function decodeString(buffer) {
         }
     }
 }
-exports.decodeString = decodeString;
 function concatTypedArrays(a, b) {
     const c = new a.constructor(a.length + b.length);
     c.set(a);
     c.set(b, a.length);
     return c;
 }
-exports.concatTypedArrays = concatTypedArrays;
-function cloneObject(original, stack) {
+/**
+ * Throws a `TypeError` if given value is a `DataSnapshot`, which must not be cloned or serialized
+ */
+function assertNotDataSnapshot(obj) {
     var _a;
-    if (((_a = original === null || original === void 0 ? void 0 : original.constructor) === null || _a === void 0 ? void 0 : _a.name) === 'DataSnapshot') {
-        throw new TypeError(`Object to clone is a DataSnapshot (path "${original.ref.path}")`);
+    if (((_a = obj === null || obj === void 0 ? void 0 : obj.constructor) === null || _a === void 0 ? void 0 : _a.name) === 'DataSnapshot') {
+        throw new TypeError(`Object to clone is a DataSnapshot (path "${obj.ref.path}")`);
     }
-    const checkAndFixTypedArray = (obj) => {
-        if (obj !== null && typeof obj === 'object'
-            && typeof obj.constructor === 'function' && typeof obj.constructor.name === 'string'
-            && ['Buffer', 'Uint8Array', 'Int8Array', 'Uint16Array', 'Int16Array', 'Uint32Array', 'Int32Array', 'BigUint64Array', 'BigInt64Array'].includes(obj.constructor.name)) {
-            // FIX for typed array being converted to objects with numeric properties:
-            // Convert Buffer or TypedArray to ArrayBuffer
-            obj = obj.buffer.slice(obj.byteOffset, obj.byteOffset + obj.byteLength);
-        }
-        return obj;
-    };
-    original = checkAndFixTypedArray(original);
+}
+/**
+ * FIX for typed array being converted to objects with numeric properties:
+ * Converts a `Buffer` or `TypedArray` to an `ArrayBuffer`. Other values are returned as-is
+ */
+function getArrayBufferFromTypedArray(obj) {
+    return obj.buffer.slice(obj.byteOffset, obj.byteOffset + obj.byteLength);
+}
+function hasArrayBuffer(obj) {
+    if (obj !== null && typeof obj === 'object'
+        && typeof obj.constructor === 'function' && typeof obj.constructor.name === 'string'
+        && ['Buffer', 'Uint8Array', 'Int8Array', 'Uint16Array', 'Int16Array', 'Uint32Array', 'Int32Array', 'BigUint64Array', 'BigInt64Array'].includes(obj.constructor.name)) {
+        return true;
+    }
+    return false;
+}
+function cloneObject(original, stack) {
+    assertNotDataSnapshot(original);
+    if (hasArrayBuffer(original)) {
+        original = getArrayBufferFromTypedArray(original);
+    }
     if (typeof original !== 'object' || original === null || original instanceof Date || original instanceof ArrayBuffer || original instanceof path_reference_1.PathReference || original instanceof RegExp) {
         return original;
+    }
+    if (typeof stack === 'undefined') {
+        stack = [original];
     }
     const cloneValue = (val) => {
         if (stack.indexOf(val) >= 0) {
             throw new ReferenceError('object contains a circular reference');
         }
-        val = checkAndFixTypedArray(val);
+        if (hasArrayBuffer(val)) {
+            val = getArrayBufferFromTypedArray(val);
+        }
         if (val === null || val instanceof Date || val instanceof ArrayBuffer || val instanceof path_reference_1.PathReference || val instanceof RegExp) { // || val instanceof ID
             return val;
         }
@@ -5279,9 +5593,6 @@ function cloneObject(original, stack) {
             return val; // Anything other can just be copied
         }
     };
-    if (typeof stack === 'undefined') {
-        stack = [original];
-    }
     const clone = original instanceof Array ? [] : original instanceof partial_array_1.PartialArray ? new partial_array_1.PartialArray() : {};
     Object.keys(original).forEach(key => {
         const val = original[key];
@@ -5292,7 +5603,6 @@ function cloneObject(original, stack) {
     });
     return clone;
 }
-exports.cloneObject = cloneObject;
 const isTypedArray = (val) => typeof val === 'object' && ['ArrayBuffer', 'Buffer', 'Uint8Array', 'Uint16Array', 'Uint32Array', 'Int8Array', 'Int16Array', 'Int32Array'].includes(val.constructor.name);
 // CONSIDER: updating isTypedArray to: const isTypedArray = val => typeof val === 'object' && 'buffer' in val && 'byteOffset' in val && 'byteLength' in val;
 function valuesAreEqual(val1, val2) {
@@ -5327,7 +5637,6 @@ function valuesAreEqual(val1, val2) {
     }
     return false;
 }
-exports.valuesAreEqual = valuesAreEqual;
 class ObjectDifferences {
     constructor(added, removed, changed) {
         this.added = added;
@@ -5410,7 +5719,6 @@ function compareValues(oldVal, newVal, sortedResults = false) {
     }
     return 'changed';
 }
-exports.compareValues = compareValues;
 function getMutations(oldVal, newVal, sortedResults = false) {
     const process = (target, compareResult, prev, val) => {
         switch (compareResult) {
@@ -5433,7 +5741,6 @@ function getMutations(oldVal, newVal, sortedResults = false) {
     const compareResult = compareValues(oldVal, newVal, sortedResults);
     return process([], compareResult, oldVal, newVal);
 }
-exports.getMutations = getMutations;
 function getChildValues(childKey, oldValue, newValue) {
     oldValue = oldValue === null ? null : oldValue[childKey];
     if (typeof oldValue === 'undefined') {
@@ -5445,11 +5752,9 @@ function getChildValues(childKey, oldValue, newValue) {
     }
     return { oldValue, newValue };
 }
-exports.getChildValues = getChildValues;
 function defer(fn) {
     process_1.default.nextTick(fn);
 }
-exports.defer = defer;
 function getGlobalObject() {
     var _a;
     if (typeof globalThis !== 'undefined') {
@@ -5466,10 +5771,9 @@ function getGlobalObject() {
     }
     return (_a = (function () { return this; }())) !== null && _a !== void 0 ? _a : Function('return this')();
 }
-exports.getGlobalObject = getGlobalObject;
 
 }).call(this)}).call(this,typeof global !== "undefined" ? global : typeof self !== "undefined" ? self : typeof window !== "undefined" ? window : {},require("buffer").Buffer)
-},{"./partial-array":15,"./path-reference":17,"./process":18,"buffer":63}],28:[function(require,module,exports){
+},{"./partial-array":15,"./path-reference":17,"./process":18,"buffer":67}],32:[function(require,module,exports){
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.BrowserAceBase = void 0;
@@ -5516,7 +5820,7 @@ class BrowserAceBase extends acebase_local_1.AceBase {
 }
 exports.BrowserAceBase = BrowserAceBase;
 
-},{"./acebase-local":29,"./storage/custom/indexed-db":50}],29:[function(require,module,exports){
+},{"./acebase-local":33,"./storage/custom/indexed-db":54}],33:[function(require,module,exports){
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.AceBase = exports.AceBaseLocalSettings = exports.IndexedDBStorageSettings = exports.LocalStorageSettings = void 0;
@@ -5616,7 +5920,7 @@ class AceBase extends acebase_core_1.AceBaseBase {
 }
 exports.AceBase = AceBase;
 
-},{"./api-local":30,"./storage/binary":46,"./storage/custom/indexed-db/settings":51,"./storage/custom/local-storage":53,"acebase-core":12}],30:[function(require,module,exports){
+},{"./api-local":34,"./storage/binary":50,"./storage/custom/indexed-db/settings":55,"./storage/custom/local-storage":57,"acebase-core":12}],34:[function(require,module,exports){
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.LocalApi = void 0;
@@ -5916,7 +6220,7 @@ class LocalApi extends acebase_core_1.Api {
 }
 exports.LocalApi = LocalApi;
 
-},{"./node-errors":39,"./node-value-types":42,"./query":45,"./storage/binary":46,"./storage/custom":49,"./storage/mssql":59,"./storage/sqlite":60,"acebase-core":12}],31:[function(require,module,exports){
+},{"./node-errors":43,"./node-value-types":46,"./query":49,"./storage/binary":50,"./storage/custom":53,"./storage/mssql":63,"./storage/sqlite":64,"acebase-core":12}],35:[function(require,module,exports){
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.assert = void 0;
@@ -5932,7 +6236,7 @@ function assert(condition, error) {
 }
 exports.assert = assert;
 
-},{}],32:[function(require,module,exports){
+},{}],36:[function(require,module,exports){
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.AsyncTaskBatch = void 0;
@@ -6012,7 +6316,7 @@ class AsyncTaskBatch {
 }
 exports.AsyncTaskBatch = AsyncTaskBatch;
 
-},{}],33:[function(require,module,exports){
+},{}],37:[function(require,module,exports){
 "use strict";
 /**
    ________________________________________________________________________________
@@ -6094,7 +6398,7 @@ var storage_1 = require("./storage");
 Object.defineProperty(exports, "StorageSettings", { enumerable: true, get: function () { return storage_1.StorageSettings; } });
 Object.defineProperty(exports, "SchemaValidationError", { enumerable: true, get: function () { return storage_1.SchemaValidationError; } });
 
-},{"./acebase-browser":28,"./acebase-local":29,"./storage":57,"./storage/binary":46,"./storage/custom":49,"./storage/mssql":59,"./storage/sqlite":60,"acebase-core":12}],34:[function(require,module,exports){
+},{"./acebase-browser":32,"./acebase-local":33,"./storage":61,"./storage/binary":50,"./storage/custom":53,"./storage/mssql":63,"./storage/sqlite":64,"acebase-core":12}],38:[function(require,module,exports){
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.ArrayIndex = exports.GeoIndex = exports.FullTextIndex = exports.DataIndex = void 0;
@@ -6124,7 +6428,7 @@ class ArrayIndex extends not_supported_1.NotSupported {
 }
 exports.ArrayIndex = ArrayIndex;
 
-},{"../not-supported":43}],35:[function(require,module,exports){
+},{"../not-supported":47}],39:[function(require,module,exports){
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.NetIPCServer = exports.IPCSocketPeer = exports.RemoteIPCPeer = exports.IPCPeer = void 0;
@@ -6270,7 +6574,7 @@ class IPCPeer extends ipc_1.AceBaseIPCPeer {
 }
 exports.IPCPeer = IPCPeer;
 
-},{"../not-supported":43,"./ipc":36,"acebase-core":12}],36:[function(require,module,exports){
+},{"../not-supported":47,"./ipc":40,"acebase-core":12}],40:[function(require,module,exports){
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.AceBaseIPCPeer = exports.AceBaseIPCPeerExitingError = void 0;
@@ -6791,7 +7095,7 @@ class AceBaseIPCPeer extends acebase_core_1.SimpleEventEmitter {
 }
 exports.AceBaseIPCPeer = AceBaseIPCPeer;
 
-},{"../node-lock":41,"acebase-core":12}],37:[function(require,module,exports){
+},{"../node-lock":45,"acebase-core":12}],41:[function(require,module,exports){
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.likePatternToRegExp = void 0;
@@ -6810,7 +7114,7 @@ function likePatternToRegExp(pattern) {
 }
 exports.likePatternToRegExp = likePatternToRegExp;
 
-},{}],38:[function(require,module,exports){
+},{}],42:[function(require,module,exports){
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.RemovedNodeAddress = exports.NodeAddress = void 0;
@@ -6845,7 +7149,7 @@ class RemovedNodeAddress extends NodeAddress {
 }
 exports.RemovedNodeAddress = RemovedNodeAddress;
 
-},{}],39:[function(require,module,exports){
+},{}],43:[function(require,module,exports){
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.NodeRevisionError = exports.NodeNotFoundError = void 0;
@@ -6856,7 +7160,7 @@ class NodeRevisionError extends Error {
 }
 exports.NodeRevisionError = NodeRevisionError;
 
-},{}],40:[function(require,module,exports){
+},{}],44:[function(require,module,exports){
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.NodeInfo = void 0;
@@ -6905,7 +7209,7 @@ class NodeInfo {
 }
 exports.NodeInfo = NodeInfo;
 
-},{"./node-value-types":42,"acebase-core":12}],41:[function(require,module,exports){
+},{"./node-value-types":46,"acebase-core":12}],45:[function(require,module,exports){
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.NodeLock = exports.NodeLocker = exports.NodeLockError = exports.LOCK_STATE = void 0;
@@ -7205,7 +7509,7 @@ class NodeLock {
 }
 exports.NodeLock = NodeLock;
 
-},{"./assert":31,"acebase-core":12}],42:[function(require,module,exports){
+},{"./assert":35,"acebase-core":12}],46:[function(require,module,exports){
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.getValueType = exports.getNodeValueType = exports.getValueTypeName = exports.VALUE_TYPES = void 0;
@@ -7298,7 +7602,7 @@ function getValueType(value) {
 }
 exports.getValueType = getValueType;
 
-},{"acebase-core":12}],43:[function(require,module,exports){
+},{"acebase-core":12}],47:[function(require,module,exports){
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.NotSupported = void 0;
@@ -7307,7 +7611,7 @@ class NotSupported {
 }
 exports.NotSupported = NotSupported;
 
-},{}],44:[function(require,module,exports){
+},{}],48:[function(require,module,exports){
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.pfs = void 0;
@@ -7317,7 +7621,7 @@ class pfs {
 }
 exports.pfs = pfs;
 
-},{}],45:[function(require,module,exports){
+},{}],49:[function(require,module,exports){
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.executeQuery = void 0;
@@ -8113,7 +8417,7 @@ async function executeQuery(api, path, query, options = { snapshots: false, incl
 }
 exports.executeQuery = executeQuery;
 
-},{"./async-task-batch":32,"./data-index":34,"./node-errors":39,"./node-value-types":42,"acebase-core":12}],46:[function(require,module,exports){
+},{"./async-task-batch":36,"./data-index":38,"./node-errors":43,"./node-value-types":46,"acebase-core":12}],50:[function(require,module,exports){
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.AceBaseStorage = exports.AceBaseStorageSettings = void 0;
@@ -8131,7 +8435,7 @@ class AceBaseStorage extends not_supported_1.NotSupported {
 }
 exports.AceBaseStorage = AceBaseStorage;
 
-},{"../../not-supported":43}],47:[function(require,module,exports){
+},{"../../not-supported":47}],51:[function(require,module,exports){
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.createIndex = void 0;
@@ -8208,7 +8512,7 @@ async function createIndex(context, path, key, options) {
 }
 exports.createIndex = createIndex;
 
-},{"../data-index":34,"../promise-fs":44,"acebase-core":12}],48:[function(require,module,exports){
+},{"../data-index":38,"../promise-fs":48,"acebase-core":12}],52:[function(require,module,exports){
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.CustomStorageHelpers = void 0;
@@ -8277,7 +8581,7 @@ class CustomStorageHelpers {
 }
 exports.CustomStorageHelpers = CustomStorageHelpers;
 
-},{"acebase-core":12}],49:[function(require,module,exports){
+},{"acebase-core":12}],53:[function(require,module,exports){
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.CustomStorage = exports.CustomStorageNodeInfo = exports.CustomStorageNodeAddress = exports.CustomStorageSettings = exports.CustomStorageTransaction = exports.ICustomStorageNode = exports.ICustomStorageNodeMetaData = exports.CustomStorageHelpers = void 0;
@@ -9492,7 +9796,7 @@ class CustomStorage extends index_1.Storage {
 }
 exports.CustomStorage = CustomStorage;
 
-},{"../../assert":31,"../../node-address":38,"../../node-errors":39,"../../node-info":40,"../../node-lock":41,"../../node-value-types":42,"../index":57,"./helpers":48,"acebase-core":12}],50:[function(require,module,exports){
+},{"../../assert":35,"../../node-address":42,"../../node-errors":43,"../../node-info":44,"../../node-lock":45,"../../node-value-types":46,"../index":61,"./helpers":52,"acebase-core":12}],54:[function(require,module,exports){
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.createIndexedDBInstance = void 0;
@@ -9569,7 +9873,7 @@ function createIndexedDBInstance(dbname, init = {}) {
 }
 exports.createIndexedDBInstance = createIndexedDBInstance;
 
-},{"..":49,"../../..":33,"./settings":51,"./transaction":52,"acebase-core":12}],51:[function(require,module,exports){
+},{"..":53,"../../..":37,"./settings":55,"./transaction":56,"acebase-core":12}],55:[function(require,module,exports){
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.IndexedDBStorageSettings = void 0;
@@ -9613,7 +9917,7 @@ class IndexedDBStorageSettings extends __1.StorageSettings {
 }
 exports.IndexedDBStorageSettings = IndexedDBStorageSettings;
 
-},{"../..":57}],52:[function(require,module,exports){
+},{"../..":61}],56:[function(require,module,exports){
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.IndexedDBStorageTransaction = void 0;
@@ -9840,7 +10144,7 @@ class IndexedDBStorageTransaction extends __1.CustomStorageTransaction {
 }
 exports.IndexedDBStorageTransaction = IndexedDBStorageTransaction;
 
-},{"..":49}],53:[function(require,module,exports){
+},{"..":53}],57:[function(require,module,exports){
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.createLocalStorageInstance = exports.LocalStorageTransaction = exports.LocalStorageSettings = void 0;
@@ -9880,7 +10184,7 @@ function createLocalStorageInstance(dbname, init = {}) {
 }
 exports.createLocalStorageInstance = createLocalStorageInstance;
 
-},{"..":49,"../../..":33,"./settings":54,"./transaction":55}],54:[function(require,module,exports){
+},{"..":53,"../../..":37,"./settings":58,"./transaction":59}],58:[function(require,module,exports){
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.LocalStorageSettings = void 0;
@@ -9922,7 +10226,7 @@ class LocalStorageSettings extends __1.StorageSettings {
 }
 exports.LocalStorageSettings = LocalStorageSettings;
 
-},{"../..":57}],55:[function(require,module,exports){
+},{"../..":61}],59:[function(require,module,exports){
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.LocalStorageTransaction = void 0;
@@ -10016,7 +10320,7 @@ class LocalStorageTransaction extends __1.CustomStorageTransaction {
 }
 exports.LocalStorageTransaction = LocalStorageTransaction;
 
-},{"..":49}],56:[function(require,module,exports){
+},{"..":53}],60:[function(require,module,exports){
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.SchemaValidationError = void 0;
@@ -10028,7 +10332,7 @@ class SchemaValidationError extends Error {
 }
 exports.SchemaValidationError = SchemaValidationError;
 
-},{}],57:[function(require,module,exports){
+},{}],61:[function(require,module,exports){
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.Storage = exports.SchemaValidationError = exports.StorageSettings = void 0;
@@ -10039,14 +10343,14 @@ Object.defineProperty(exports, "SchemaValidationError", { enumerable: true, get:
 var storage_js_1 = require("./storage.js");
 Object.defineProperty(exports, "Storage", { enumerable: true, get: function () { return storage_js_1.Storage; } });
 
-},{"./errors.js":56,"./storage-settings.js":61,"./storage.js":62}],58:[function(require,module,exports){
+},{"./errors.js":60,"./storage-settings.js":65,"./storage.js":66}],62:[function(require,module,exports){
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.createIndex = void 0;
 var create_index_1 = require("./create-index");
 Object.defineProperty(exports, "createIndex", { enumerable: true, get: function () { return create_index_1.createIndex; } });
 
-},{"./create-index":47}],59:[function(require,module,exports){
+},{"./create-index":51}],63:[function(require,module,exports){
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.MSSQLStorage = exports.MSSQLStorageSettings = void 0;
@@ -10064,7 +10368,7 @@ class MSSQLStorage extends not_supported_1.NotSupported {
 }
 exports.MSSQLStorage = MSSQLStorage;
 
-},{"../../not-supported":43}],60:[function(require,module,exports){
+},{"../../not-supported":47}],64:[function(require,module,exports){
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.SQLiteStorage = exports.SQLiteStorageSettings = void 0;
@@ -10082,7 +10386,7 @@ class SQLiteStorage extends not_supported_1.NotSupported {
 }
 exports.SQLiteStorage = SQLiteStorage;
 
-},{"../../not-supported":43}],61:[function(require,module,exports){
+},{"../../not-supported":47}],65:[function(require,module,exports){
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.StorageSettings = void 0;
@@ -10149,7 +10453,7 @@ class StorageSettings {
 }
 exports.StorageSettings = StorageSettings;
 
-},{}],62:[function(require,module,exports){
+},{}],66:[function(require,module,exports){
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.Storage = void 0;
@@ -12263,7 +12567,272 @@ class Storage extends acebase_core_1.SimpleEventEmitter {
 }
 exports.Storage = Storage;
 
-},{"../assert.js":31,"../data-index/index.js":34,"../ipc/index.js":35,"../like-pattern.js":37,"../node-errors.js":39,"../node-info.js":40,"../node-value-types.js":42,"../promise-fs/index.js":44,"./errors.js":56,"./indexes.js":58,"acebase-core":12}],63:[function(require,module,exports){
+},{"../assert.js":35,"../data-index/index.js":38,"../ipc/index.js":39,"../like-pattern.js":41,"../node-errors.js":43,"../node-info.js":44,"../node-value-types.js":46,"../promise-fs/index.js":48,"./errors.js":60,"./indexes.js":62,"acebase-core":12}],67:[function(require,module,exports){
 
-},{}]},{},[33])(33)
+},{}],68:[function(require,module,exports){
+// shim for using process in browser
+var process = module.exports = {};
+
+// cached from whatever global is present so that test runners that stub it
+// don't break things.  But we need to wrap it in a try catch in case it is
+// wrapped in strict mode code which doesn't define any globals.  It's inside a
+// function because try/catches deoptimize in certain engines.
+
+var cachedSetTimeout;
+var cachedClearTimeout;
+
+function defaultSetTimout() {
+    throw new Error('setTimeout has not been defined');
+}
+function defaultClearTimeout () {
+    throw new Error('clearTimeout has not been defined');
+}
+(function () {
+    try {
+        if (typeof setTimeout === 'function') {
+            cachedSetTimeout = setTimeout;
+        } else {
+            cachedSetTimeout = defaultSetTimout;
+        }
+    } catch (e) {
+        cachedSetTimeout = defaultSetTimout;
+    }
+    try {
+        if (typeof clearTimeout === 'function') {
+            cachedClearTimeout = clearTimeout;
+        } else {
+            cachedClearTimeout = defaultClearTimeout;
+        }
+    } catch (e) {
+        cachedClearTimeout = defaultClearTimeout;
+    }
+} ())
+function runTimeout(fun) {
+    if (cachedSetTimeout === setTimeout) {
+        //normal enviroments in sane situations
+        return setTimeout(fun, 0);
+    }
+    // if setTimeout wasn't available but was latter defined
+    if ((cachedSetTimeout === defaultSetTimout || !cachedSetTimeout) && setTimeout) {
+        cachedSetTimeout = setTimeout;
+        return setTimeout(fun, 0);
+    }
+    try {
+        // when when somebody has screwed with setTimeout but no I.E. maddness
+        return cachedSetTimeout(fun, 0);
+    } catch(e){
+        try {
+            // When we are in I.E. but the script has been evaled so I.E. doesn't trust the global object when called normally
+            return cachedSetTimeout.call(null, fun, 0);
+        } catch(e){
+            // same as above but when it's a version of I.E. that must have the global object for 'this', hopfully our context correct otherwise it will throw a global error
+            return cachedSetTimeout.call(this, fun, 0);
+        }
+    }
+
+
+}
+function runClearTimeout(marker) {
+    if (cachedClearTimeout === clearTimeout) {
+        //normal enviroments in sane situations
+        return clearTimeout(marker);
+    }
+    // if clearTimeout wasn't available but was latter defined
+    if ((cachedClearTimeout === defaultClearTimeout || !cachedClearTimeout) && clearTimeout) {
+        cachedClearTimeout = clearTimeout;
+        return clearTimeout(marker);
+    }
+    try {
+        // when when somebody has screwed with setTimeout but no I.E. maddness
+        return cachedClearTimeout(marker);
+    } catch (e){
+        try {
+            // When we are in I.E. but the script has been evaled so I.E. doesn't  trust the global object when called normally
+            return cachedClearTimeout.call(null, marker);
+        } catch (e){
+            // same as above but when it's a version of I.E. that must have the global object for 'this', hopfully our context correct otherwise it will throw a global error.
+            // Some versions of I.E. have different rules for clearTimeout vs setTimeout
+            return cachedClearTimeout.call(this, marker);
+        }
+    }
+
+
+
+}
+var queue = [];
+var draining = false;
+var currentQueue;
+var queueIndex = -1;
+
+function cleanUpNextTick() {
+    if (!draining || !currentQueue) {
+        return;
+    }
+    draining = false;
+    if (currentQueue.length) {
+        queue = currentQueue.concat(queue);
+    } else {
+        queueIndex = -1;
+    }
+    if (queue.length) {
+        drainQueue();
+    }
+}
+
+function drainQueue() {
+    if (draining) {
+        return;
+    }
+    var timeout = runTimeout(cleanUpNextTick);
+    draining = true;
+
+    var len = queue.length;
+    while(len) {
+        currentQueue = queue;
+        queue = [];
+        while (++queueIndex < len) {
+            if (currentQueue) {
+                currentQueue[queueIndex].run();
+            }
+        }
+        queueIndex = -1;
+        len = queue.length;
+    }
+    currentQueue = null;
+    draining = false;
+    runClearTimeout(timeout);
+}
+
+process.nextTick = function (fun) {
+    var args = new Array(arguments.length - 1);
+    if (arguments.length > 1) {
+        for (var i = 1; i < arguments.length; i++) {
+            args[i - 1] = arguments[i];
+        }
+    }
+    queue.push(new Item(fun, args));
+    if (queue.length === 1 && !draining) {
+        runTimeout(drainQueue);
+    }
+};
+
+// v8 likes predictible objects
+function Item(fun, array) {
+    this.fun = fun;
+    this.array = array;
+}
+Item.prototype.run = function () {
+    this.fun.apply(null, this.array);
+};
+process.title = 'browser';
+process.browser = true;
+process.env = {};
+process.argv = [];
+process.version = ''; // empty string to avoid regexp issues
+process.versions = {};
+
+function noop() {}
+
+process.on = noop;
+process.addListener = noop;
+process.once = noop;
+process.off = noop;
+process.removeListener = noop;
+process.removeAllListeners = noop;
+process.emit = noop;
+process.prependListener = noop;
+process.prependOnceListener = noop;
+
+process.listeners = function (name) { return [] }
+
+process.binding = function (name) {
+    throw new Error('process.binding is not supported');
+};
+
+process.cwd = function () { return '/' };
+process.chdir = function (dir) {
+    throw new Error('process.chdir is not supported');
+};
+process.umask = function() { return 0; };
+
+},{}],69:[function(require,module,exports){
+(function (setImmediate,clearImmediate){(function (){
+var nextTick = require('process/browser.js').nextTick;
+var apply = Function.prototype.apply;
+var slice = Array.prototype.slice;
+var immediateIds = {};
+var nextImmediateId = 0;
+
+// DOM APIs, for completeness
+
+exports.setTimeout = function() {
+  return new Timeout(apply.call(setTimeout, window, arguments), clearTimeout);
+};
+exports.setInterval = function() {
+  return new Timeout(apply.call(setInterval, window, arguments), clearInterval);
+};
+exports.clearTimeout =
+exports.clearInterval = function(timeout) { timeout.close(); };
+
+function Timeout(id, clearFn) {
+  this._id = id;
+  this._clearFn = clearFn;
+}
+Timeout.prototype.unref = Timeout.prototype.ref = function() {};
+Timeout.prototype.close = function() {
+  this._clearFn.call(window, this._id);
+};
+
+// Does not start the time, just sets up the members needed.
+exports.enroll = function(item, msecs) {
+  clearTimeout(item._idleTimeoutId);
+  item._idleTimeout = msecs;
+};
+
+exports.unenroll = function(item) {
+  clearTimeout(item._idleTimeoutId);
+  item._idleTimeout = -1;
+};
+
+exports._unrefActive = exports.active = function(item) {
+  clearTimeout(item._idleTimeoutId);
+
+  var msecs = item._idleTimeout;
+  if (msecs >= 0) {
+    item._idleTimeoutId = setTimeout(function onTimeout() {
+      if (item._onTimeout)
+        item._onTimeout();
+    }, msecs);
+  }
+};
+
+// That's not how node.js implements it but the exposed api is the same.
+exports.setImmediate = typeof setImmediate === "function" ? setImmediate : function(fn) {
+  var id = nextImmediateId++;
+  var args = arguments.length < 2 ? false : slice.call(arguments, 1);
+
+  immediateIds[id] = true;
+
+  nextTick(function onNextTick() {
+    if (immediateIds[id]) {
+      // fn.call() is faster so we optimize for the common use-case
+      // @see http://jsperf.com/call-apply-segu
+      if (args) {
+        fn.apply(null, args);
+      } else {
+        fn.call(null);
+      }
+      // Prevent ids from leaking
+      exports.clearImmediate(id);
+    }
+  });
+
+  return id;
+};
+
+exports.clearImmediate = typeof clearImmediate === "function" ? clearImmediate : function(id) {
+  delete immediateIds[id];
+};
+}).call(this)}).call(this,require("timers").setImmediate,require("timers").clearImmediate)
+},{"process/browser.js":68,"timers":69}]},{},[37])(37)
 });

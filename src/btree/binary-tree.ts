@@ -1162,7 +1162,17 @@ export class BinaryBPlusTree {
      * @param include what data to include in results. `filter`: recordPointers to filter upon
      * @returns {Promise<{ entries?: BinaryBPlusTreeLeafEntry[], keys?: Array, keyCount?: number, valueCount?: number, values?: BinaryBPlusTreeLeafEntryValue[] }}
      */
-    search(op: string | BlacklistingSearchOperator, param: NodeEntryKeyType | NodeEntryKeyType[] | RegExp, include: { entries?: boolean; values?: boolean; keys?: boolean; count?: boolean; filter?: BinaryBPlusTreeLeafEntry[] } = { entries: true, values: false, keys: false, count: false }) {
+    search(
+        op: string | BlacklistingSearchOperator,
+        param: NodeEntryKeyType | NodeEntryKeyType[] | RegExp,
+        include: {
+            entries?: boolean;
+            values?: boolean;
+            keys?: boolean;
+            count?: boolean;
+            filter?: BinaryBPlusTreeLeafEntry[];
+            max?: number;
+        } = { entries: true, values: false, keys: false, count: false }) {
         return this._threadSafe('shared', () => this._search(op, param, include));
     }
 
@@ -1173,8 +1183,17 @@ export class BinaryBPlusTree {
      * @param include what data to include in results. `filter`: recordPointers to filter upon
      * @returns {Promise<{ entries?: BinaryBPlusTreeLeafEntry[]; keys?: Array; keyCount?: number; valueCount?: number; values?: BinaryBPlusTreeLeafEntryValue[] }>}
      */
-    private _search(op: string | BlacklistingSearchOperator, param: NodeEntryKeyType | NodeEntryKeyType[] | RegExp, include: { entries?: boolean; values?: boolean; keys?: boolean; count?: boolean; filter?: BinaryBPlusTreeLeafEntry[] } = { entries: true, values: false, keys: false, count: false }) {
-        // TODO: async'ify
+    private async _search(
+        op: string | BlacklistingSearchOperator,
+        param: NodeEntryKeyType | NodeEntryKeyType[] | RegExp,
+        include: {
+            entries?: boolean;
+            values?: boolean;
+            keys?: boolean;
+            count?: boolean;
+            filter?: BinaryBPlusTreeLeafEntry[];
+            max?: number;
+        } = { entries: true, values: false, keys: false, count: false }) {
 
         if (typeof op === 'string' && ['in','!in','between','!between'].includes(op) && !(param instanceof Array)) {
             // param must be an array
@@ -1188,6 +1207,9 @@ export class BinaryBPlusTree {
             param = undefined;
         }
         if (param === null) { param = undefined; }
+        if (typeof include.max !== 'number') {
+            include.max = Infinity;
+        }
 
         const getLeafOptions = { stats: !(include.entries || include.values) };
         const results = {
@@ -1217,7 +1239,7 @@ export class BinaryBPlusTree {
             ? include.filter.reduce((arr, entry) => {
                 arr = arr.concat(entry.values.map(val => String.fromCharCode(...val.recordPointer)));
                 return arr;
-            }, [])
+            }, [] as string[])
             // // Using binary comparison:
             // ? include.filter.reduce((arr, entry) => {
             //     arr = arr.concat(entry.values.map(val => val.recordPointer));
@@ -1226,20 +1248,15 @@ export class BinaryBPlusTree {
             : null;
 
         // let totalMatches = 0;
-        // let totalAdded = 0;
-        const valuePromises = [] as Promise<any>[];
+        let totalAdded = 0;
         const emptyValue: LeafEntryRecordPointer = [];
 
-        const add = (entry: BinaryBPlusTreeLeafEntry): Promise<any> | any => {
+        const add = async (entry: BinaryBPlusTreeLeafEntry): Promise<any> => {
             // totalMatches += entry.totalValues;
             const requireValues = filterRecordPointers || include.entries || include.values || op instanceof BlacklistingSearchOperator;
             if (requireValues && typeof entry.extData === 'object' && !entry.extData.loaded) {
                 // We haven't got its values yet
-                const p = entry.extData.loadValues().then(() => {
-                    return add(entry); // Do it now
-                });
-                valuePromises.push(p);
-                return p;
+                await entry.extData.loadValues();
             }
             if (filterRecordPointers || op instanceof BlacklistingSearchOperator) {
                 // Generate rp's for each value
@@ -1397,7 +1414,7 @@ export class BinaryBPlusTree {
                 results.keyCount++;
                 results.valueCount += entry.totalValues;
             }
-            // totalAdded += entry.totalValues;
+            totalAdded += entry.totalValues;
         };
 
         // const t1 = Date.now();
@@ -1406,102 +1423,62 @@ export class BinaryBPlusTree {
         //    this.logger.info(`tree.search [${op} ${param}] took ${t2-t1}ms, matched ${totalMatches} values, returning ${totalAdded} values in ${results.entries.length} entries`);
         //     return results;
         // };
-        const ret = () => {
-            if (valuePromises.length > 0) {
-                return Promise.all(valuePromises)
-                    .then(() => results);
-            }
-            else {
-                return results;
-            }
-        };
-
         if (op instanceof BlacklistingSearchOperator) {
             // NEW: custom callback methods to check match
             // Full index scan needed
-            const processLeaf = (leaf: BinaryBPlusTreeLeaf): ReturnType<typeof ret> => {
+            let leaf: BinaryBPlusTreeLeaf | null = await this._getFirstLeaf(getLeafOptions);
+            while (leaf && totalAdded < include.max) {
                 for (let i = 0; i < leaf.entries.length; i++) {
                     const entry = leaf.entries[i];
                     // const keyMatch = typeof op.keyCheck === 'function' ? op.keyCheck(entry.key) : true;
                     // if (!keyMatch) { continue; }
-                    add(entry); // check will be done by add
+                    await add(entry); // check will be done by add
                 }
-                if (leaf.getNext) {
-                    return leaf.getNext()
-                        .then(processLeaf);
-                }
-                else {
-                    return ret();
-                }
-            };
-            return this._getFirstLeaf(getLeafOptions)
-                .then(processLeaf);
+                leaf = leaf.getNext ? await leaf.getNext() : null;
+            }
         }
         else if (['<','<='].indexOf(op) >= 0) {
-            const processLeaf = (leaf: BinaryBPlusTreeLeaf): ReturnType<typeof ret> => {
+            let leaf: BinaryBPlusTreeLeaf | null = await this._getFirstLeaf(getLeafOptions);
+            while (leaf && totalAdded < include.max) {
                 let stop = false;
                 for (let i = 0; i < leaf.entries.length; i++) {
                     const entry = leaf.entries[i];
-                    if (op === '<=' && _isLessOrEqual(entry.key, param)) { add(entry); }
-                    else if (op === '<' && _isLess(entry.key, param)) { add(entry); }
+                    if (op === '<=' && _isLessOrEqual(entry.key, param)) { await add(entry); }
+                    else if (op === '<' && _isLess(entry.key, param)) { await add(entry); }
                     else { stop = true; break; }
                 }
-                if (!stop && leaf.getNext) {
-                    return leaf.getNext()
-                        .then(processLeaf);
-                }
-                else {
-                    return ret(); //results; //ret(results);
-                }
-            };
-            return this._getFirstLeaf(getLeafOptions)
-                .then(processLeaf);
+                leaf = !stop && leaf.getNext ? await leaf.getNext() : null;
+            }
         }
         else if (['>','>='].indexOf(op) >= 0) {
-            const processLeaf = (leaf: BinaryBPlusTreeLeaf): ReturnType<typeof ret> => {
+            let leaf: BinaryBPlusTreeLeaf | null = await this._findLeaf(param as NodeEntryKeyType, getLeafOptions);
+            while (leaf && totalAdded < include.max) {
                 for (let i = 0; i < leaf.entries.length; i++) {
                     const entry = leaf.entries[i];
-                    if (op === '>=' && _isMoreOrEqual(entry.key, param)) { add(entry); }
-                    else if (op === '>' && _isMore(entry.key, param)) { add(entry); }
+                    if (op === '>=' && _isMoreOrEqual(entry.key, param)) { await add(entry); }
+                    else if (op === '>' && _isMore(entry.key, param)) { await add(entry); }
+                    // TODO: Should there an else that stops here, just like with < and <= above?
                 }
-                if (leaf.getNext) {
-                    return leaf.getNext()
-                        .then(processLeaf);
-                }
-                else {
-                    return ret(); //results; //ret(results);
-                }
-            };
-            return this._findLeaf(param as NodeEntryKeyType, getLeafOptions)
-                .then(processLeaf);
+                leaf = leaf.getNext ? await leaf.getNext() : null;
+            }
         }
         else if (op === '==') {
-            return this._findLeaf(param as NodeEntryKeyType, getLeafOptions)
-                .then(leaf => {
-                    const entry = leaf.entries.find(entry => _isEqual(entry.key, param)); //entry.key === param
-                    if (entry) {
-                        add(entry);
-                    }
-                    return ret(); // results; //ret(results);
-                });
+            const leaf = await this._findLeaf(param as NodeEntryKeyType, getLeafOptions);
+            const entry = leaf.entries.find(entry => _isEqual(entry.key, param)); //entry.key === param
+            if (entry) {
+                await add(entry);
+            }
         }
         else if (op === '!=') {
             // Full index scan needed
-            const processLeaf = (leaf: BinaryBPlusTreeLeaf): ReturnType<typeof ret> => {
+            let leaf: BinaryBPlusTreeLeaf | null = await this._getFirstLeaf(getLeafOptions);
+            while (leaf && totalAdded < include.max) {
                 for (let i = 0; i < leaf.entries.length; i++) {
                     const entry = leaf.entries[i];
-                    if (_isNotEqual(entry.key, param)) { add(entry); } //entry.key !== param
+                    if (_isNotEqual(entry.key, param)) { await add(entry); } //entry.key !== param
                 }
-                if (leaf.getNext) {
-                    return leaf.getNext()
-                        .then(processLeaf);
-                }
-                else {
-                    return ret(); // results; //ret(results);
-                }
-            };
-            return this._getFirstLeaf(getLeafOptions)
-                .then(processLeaf);
+                leaf = leaf.getNext ? await leaf.getNext() : null;
+            }
         }
         else if (op === 'like') {
             if (typeof param !== 'string') {
@@ -1510,35 +1487,25 @@ export class BinaryBPlusTree {
             const wildcardIndex = param.search(/[*?]/); // index of first wildcard, or -1
             const startSearch = wildcardIndex > 0 ? param.slice(0, wildcardIndex) : '';
             const re = likePatternToRegExp(param);
-            const processLeaf = (leaf: BinaryBPlusTreeLeaf): ReturnType<typeof ret> => {
+
+            let leaf: BinaryBPlusTreeLeaf | null = wildcardIndex === 0
+                ? await this._getFirstLeaf(getLeafOptions)
+                : await this._findLeaf(startSearch, getLeafOptions);
+            while (leaf && totalAdded < include.max) {
                 for (let i = 0; i < leaf.entries.length; i++) {
                     const entry = leaf.entries[i];
                     if (typeof entry.key !== 'undefined' && re.test(entry.key.toString())) {
-                        add(entry);
+                        await add(entry);
                     }
                 }
                 let stop = false;
                 if (wildcardIndex > 0 && leaf.entries.length > 0) {
                     // Check if we can stop. If the last entry does not start with the first part of the string.
                     // Eg: like 'Al*', we can stop if the last entry starts with 'Am'
-                    const lastEntry = leaf.entries[leaf.entries.length-1];
+                    const lastEntry = leaf.entries[leaf.entries.length-1] as BinaryBPlusTreeLeafEntry;
                     stop = typeof lastEntry.key === 'undefined' || lastEntry.key.toString().slice(0, wildcardIndex) > startSearch;
                 }
-                if (!stop && leaf.getNext) {
-                    return leaf.getNext()
-                        .then(processLeaf);
-                }
-                else {
-                    return ret();
-                }
-            };
-            if (wildcardIndex === 0) {
-                return this._getFirstLeaf(getLeafOptions)
-                    .then(processLeaf);
-            }
-            else {
-                return this._findLeaf(startSearch, getLeafOptions)
-                    .then(processLeaf);
+                leaf = !stop && leaf.getNext ? await leaf.getNext() : null;
             }
         }
         else if (op === '!like') {
@@ -1547,21 +1514,14 @@ export class BinaryBPlusTree {
                 throw new TypeError(`search param value must be a string for operator '!like'`);
             }
             const re = likePatternToRegExp(param);
-            const processLeaf = (leaf: BinaryBPlusTreeLeaf): ReturnType<typeof ret> => {
+            let leaf: BinaryBPlusTreeLeaf | null = await this._getFirstLeaf(getLeafOptions);
+            while (leaf && totalAdded < include.max) {
                 for (let i = 0; i < leaf.entries.length; i++) {
                     const entry = leaf.entries[i];
-                    if (typeof entry.key === 'undefined' || !re.test(entry.key.toString())) { add(entry); }
+                    if (typeof entry.key === 'undefined' || !re.test(entry.key.toString())) { await add(entry); }
                 }
-                if (leaf.getNext) {
-                    return leaf.getNext()
-                        .then(processLeaf);
-                }
-                else {
-                    return ret(); // results; //ret(results);
-                }
-            };
-            return this._getFirstLeaf(getLeafOptions)
-                .then(processLeaf);
+                leaf = leaf.getNext ?  await leaf.getNext() : null;
+            }
         }
         else if (op === 'in') {
             if (!(param instanceof Array)) {
@@ -1569,22 +1529,19 @@ export class BinaryBPlusTree {
             }
             const sorted = param.slice().sort();
             let searchKey = sorted.shift();
-            const processLeaf = (leaf: BinaryBPlusTreeLeaf): ReturnType<typeof ret> => {
-                while (true) {
-                    const entry = leaf.entries.find(entry => _isEqual(entry.key, searchKey)); //entry.key === searchKey
-                    if (entry) { add(entry); }
-                    searchKey = sorted.shift();
-                    if (!searchKey) {
-                        return ret(); // results; //ret(results);
-                    }
-                    else if (_isMore(searchKey, leaf.entries[leaf.entries.length-1].key)) {
-                        return this._findLeaf(searchKey).then(processLeaf);
-                    }
-                    // Stay in the loop trying more keys on the same leaf
+            let leaf: BinaryBPlusTreeLeaf | null = await this._findLeaf(searchKey, getLeafOptions);
+            while (leaf && totalAdded < include.max) {
+                const entry = leaf.entries.find(entry => _isEqual(entry.key, searchKey)); //entry.key === searchKey
+                if (entry) { await add(entry); }
+                searchKey = sorted.shift();
+                if (!searchKey) {
+                    // No more keys to search for
+                    leaf = null;
                 }
-            };
-            return this._findLeaf(searchKey, getLeafOptions)
-                .then(processLeaf);
+                else if (_isMore(searchKey, leaf.entries[leaf.entries.length-1].key)) {
+                    leaf = await this._findLeaf(searchKey);
+                }
+            }
         }
         else if (op === '!in') {
             // Full index scan needed
@@ -1592,50 +1549,35 @@ export class BinaryBPlusTree {
                 throw new TypeError(`search param value must be an array for operator '!in'`);
             }
             const keys = param;
-            const processLeaf = (leaf: BinaryBPlusTreeLeaf): ReturnType<typeof ret> => {
+            let leaf: BinaryBPlusTreeLeaf | null = await this._getFirstLeaf(getLeafOptions);
+            while (leaf && totalAdded < include.max) {
                 for (let i = 0; i < leaf.entries.length; i++) {
                     const entry = leaf.entries[i];
-                    if (keys.findIndex(key => _isEqual(key, entry.key)) < 0) { add(entry); } //if (keys.indexOf(entry.key) < 0)
+                    if (keys.findIndex(key => _isEqual(key, entry.key)) < 0) { await add(entry); } //if (keys.indexOf(entry.key) < 0)
                 }
-                if (leaf.getNext) {
-                    return leaf.getNext()
-                        .then(processLeaf);
-                }
-                else {
-                    return ret(); //results; //ret(results);
-                }
-            };
-            return this._getFirstLeaf(getLeafOptions)
-                .then(processLeaf);
+                leaf = leaf.getNext ? await leaf.getNext() : null;
+            }
         }
         else if (op === 'between') {
             if (!(param instanceof Array)) {
                 throw new TypeError(`search param value must be an array for operator 'between'`);
             }
             let bottom = param[0], top = param[1];
-            if (top < bottom) {
+            if (_isLess(top, bottom)) {
                 const swap = top;
                 top = bottom;
                 bottom = swap;
             }
-            return this._findLeaf(bottom, getLeafOptions)
-                .then(leaf => {
-                    let stop = false;
-                    const processLeaf = (leaf: BinaryBPlusTreeLeaf): ReturnType<typeof ret> => {
-                        for (let i = 0; i < leaf.entries.length; i++) {
-                            const entry = leaf.entries[i];
-                            if (_isMoreOrEqual(entry.key, bottom) && _isLessOrEqual(entry.key, top)) { add(entry); }
-                            if (_isMore(entry.key, top)) { stop = true; break; }
-                        }
-                        if (stop || !leaf.getNext) {
-                            return ret(); // results; //ret(results);
-                        }
-                        else {
-                            return leaf.getNext().then(processLeaf);
-                        }
-                    };
-                    return processLeaf(leaf);
-                });
+            let leaf: BinaryBPlusTreeLeaf | null = await this._findLeaf(bottom, getLeafOptions);
+            while (leaf && totalAdded < include.max) {
+                let stop = false;
+                for (let i = 0; !stop && i < leaf.entries.length; i++) {
+                    const entry = leaf.entries[i];
+                    if (_isMoreOrEqual(entry.key, bottom) && _isLessOrEqual(entry.key, top)) { await add(entry); }
+                    if (_isMore(entry.key, top)) { stop = true; }
+                }
+                leaf = !stop && leaf.getNext ? await leaf.getNext() : null;
+            }
         }
         else if (op === '!between') {
             // Equal to key < bottom || key > top
@@ -1643,46 +1585,31 @@ export class BinaryBPlusTree {
                 throw new TypeError(`search param value must be an array for operator '!between'`);
             }
             let bottom = param[0], top = param[1];
-            if (top < bottom) {
+            if (_isLess(top, bottom)) {
                 const swap = top;
                 top = bottom;
                 bottom = swap;
             }
             // Add lower range first, lowest value < val < bottom
-            return this._getFirstLeaf(getLeafOptions)
-                .then(leaf => {
-                    let stop = false;
-                    const processLeaf = (leaf: BinaryBPlusTreeLeaf): ReturnType<typeof ret> => {
-                        for (let i = 0; i < leaf.entries.length; i++) {
-                            const entry = leaf.entries[i];
-                            if (_isLess(entry.key, bottom)) { add(entry); }
-                            else { stop = true; break; }
-                        }
-                        if (!stop && leaf.getNext) {
-                            return leaf.getNext().then(processLeaf);
-                        }
-                    };
-                    return processLeaf(leaf);
-                })
-                .then(() => {
-                // Now add upper range, top < val < highest value
-                    return this._findLeaf(top, getLeafOptions);
-                })
-                .then(leaf => {
-                    const processLeaf = (leaf: BinaryBPlusTreeLeaf): ReturnType<typeof ret> => {
-                        for (let i = 0; i < leaf.entries.length; i++) {
-                            const entry = leaf.entries[i];
-                            if (_isMore(entry.key, top)) { add(entry); }
-                        }
-                        if (!leaf.getNext) {
-                            return ret(); // results; //ret(results);
-                        }
-                        else {
-                            return leaf.getNext().then(processLeaf);
-                        }
-                    };
-                    return processLeaf(leaf);
-                });
+            let leaf: BinaryBPlusTreeLeaf | null = await this._getFirstLeaf(getLeafOptions);
+            while (leaf && totalAdded < include.max) {
+                let stop = false;
+                for (let i = 0; !stop && i < leaf.entries.length; i++) {
+                    const entry = leaf.entries[i];
+                    if (_isLess(entry.key, bottom)) { await add(entry); }
+                    else { stop = true; }
+                }
+                leaf = !stop && leaf.getNext ? await leaf.getNext() : null;
+            }
+            // Now add upper range, top < val < highest value
+            leaf = await this._findLeaf(top, getLeafOptions);
+            while (leaf && totalAdded < include.max) {
+                for (let i = 0; i < leaf.entries.length; i++) {
+                    const entry = leaf.entries[i];
+                    if (_isMore(entry.key, top)) { await add(entry); }
+                }
+                leaf = leaf.getNext ? await leaf.getNext() : null;
+            }
         }
         else if (op === 'matches' || op === '!matches') {
             // Full index scan needed
@@ -1690,28 +1617,22 @@ export class BinaryBPlusTree {
                 throw new TypeError(`search param value must be a RegExp for operator 'matches' and '!matches'`);
             }
             const re = param;
-            const processLeaf = (leaf: BinaryBPlusTreeLeaf): ReturnType<typeof ret> => {
+            let leaf: BinaryBPlusTreeLeaf | null = await this._getFirstLeaf(getLeafOptions);
+            while (leaf && totalAdded < include.max) {
                 for (let i = 0; i < leaf.entries.length; i++) {
                     const entry = leaf.entries[i];
                     const isMatch = typeof entry.key !== 'undefined' && re.test(entry.key.toString());
                     if ((isMatch && op === 'matches') || (!isMatch && op === '!matches')) {
-                        add(entry);
+                        await add(entry);
                     }
                 }
-                if (leaf.getNext) {
-                    return leaf.getNext()
-                        .then(processLeaf);
-                }
-                else {
-                    return ret(); // results; //ret(results);
-                }
-            };
-            return this._getFirstLeaf(getLeafOptions)
-                .then(processLeaf);
+                leaf = leaf.getNext ? await leaf.getNext() : null;
+            }
         }
         else {
             throw new Error(`Unknown search operator "${op}"`);
         }
+        return results;
     }
 
     /**

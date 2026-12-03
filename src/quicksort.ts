@@ -56,7 +56,7 @@ function shellSortBound<T = any>(arr: T[], start: number, end: number, compareFn
         j: number,
         t: T;
 
-    while (inc >= start) {
+    while (inc > 0 && inc >= start) {
         for (i = inc; i < end; i++) {
             t = arr[i];
             j = i;
