@@ -92,7 +92,11 @@ export async function _mergeNode(storage: AceBaseStorage, nodeInfo: BinaryNodeIn
                         childLock = await storage.nodeLocker.lock(childAddress.path, lock.tid, false, '_mergeNode: read child');
                         const childReader = new NodeReader(storage, childAddress, childLock, false);
                         const allocation = await childReader.getAllocation(true);
-                        discardAllocation.ranges.push(...allocation.ranges);
+                        // Don't use push(...ranges): a large subtree can have more ranges than the
+                        // max number of function arguments, causing a RangeError (see #231)
+                        for (const range of allocation.ranges) {
+                            discardAllocation.ranges.push(range);
+                        }
                     }
                     catch (err: any) {
                         storage.logger.error(`Error getting record allocation for ${childAddress.toString()}: ${err.message}`);
