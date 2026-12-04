@@ -582,17 +582,17 @@ export class DataIndex {
             await headerStats.updateTreeLength(treeStatistics.byteLength);
             await pfs.close(fd);
 
-            const renameFile = async (retry = 0) => {
+            const renameFile = async (retry = 0): Promise<void> => {
                 try {
                     // rename new file, overwriting the old file
                     await pfs.rename(newIndexFile, this.fileName);
                 }
-                catch(err) {
+                catch(err: any) {
                     // Occasionally getting EPERM "operation not permitted" errors lately with Node 16.
                     // Fix: try again after 100ms, up to 10 times
                     if (err.code === 'EPERM' && retry < 10) {
                         await new Promise(resolve => setTimeout(resolve, 100));
-                        await renameFile(retry+1);
+                        return await renameFile(retry+1);
                     }
                     throw err;
                 }
