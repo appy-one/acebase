@@ -136,7 +136,11 @@ export class NodeReader {
                             childLock = await this.storage.nodeLocker.lock(address.path, this.lock.tid, false, `NodeReader:getAllocation:child "/${address.path}"`);
                             const reader = new NodeReader(this.storage, address, childLock, this.updateCache);
                             const childAllocation = await reader.getAllocation(true);
-                            allocation.ranges.push(...childAllocation.ranges);
+                            // Don't use push(...ranges): a large subtree can have more ranges than the
+                            // max number of function arguments, causing a RangeError (see #231)
+                            for (const range of childAllocation.ranges) {
+                                allocation.ranges.push(range);
+                            }
                         }
                         catch (err: any) {
                             this.logger.error(`Error getting record allocation for ${address.toString()}: ${err.message}`);
