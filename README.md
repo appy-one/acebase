@@ -776,12 +776,13 @@ chatRef.child('messages').push({
 
 NOTE: if you are connected to a remote AceBase server and the connection was lost, it is important that you always get the latest value upon reconnecting because you might have missed mutation events.
 
-The `'mutations'` event does the same as `'mutated'`, but will be fired on the subscription path with an array of all mutations caused by a single database update. The best way to handle these mutations is by iterating them using `snapshot.forEach`:
+The `'mutations'` event does the same as `'mutated'`, but will be fired on the subscription path with an array of all mutations caused by a single database update. The best way to handle these mutations is by iterating them using `snapshot.forEach`. Note that iteration continues only as long as your callback returns `true`, so make sure to return `true` from the callback to process all mutations:
 
 ```javascript
 chatRef.on('mutations', snap => {
     snap.forEach(mutationSnap => {
         handleMutation(mutationSnap);
+        return true; // Return true to continue iterating the mutations
     });
 })
 ```
