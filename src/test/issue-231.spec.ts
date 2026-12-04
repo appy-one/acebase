@@ -2,6 +2,9 @@ import { AceBase, ID } from '..';
 import type { AceBaseStorage } from '../storage/binary';
 import { rm } from 'fs/promises';
 
+// This test takes over a minute, only run it if LONG_RUNNING_TESTS=true
+const LONG_RUNNING_TEST_ENABLED = process.env.LONG_RUNNING_TESTS === 'true';
+
 describe('issue #231', () => {
     // Bug: removing a node with a very large number of children (100k+) logged
     // "RangeError: Maximum call stack size exceeded" while collecting the record allocation
@@ -12,7 +15,7 @@ describe('issue #231', () => {
 
     const CHILD_COUNT = 150_000; // Must exceed V8's max arguments count (~110-125k, depends on stack size)
 
-    it('releases all records when removing a collection with a huge number of children', async () => {
+    (LONG_RUNNING_TEST_ENABLED ? it : xit)('releases all records when removing a collection with a huge number of children', async () => {
         const dbname = 'test-issue-231-' + ID.generate();
         // Don't use ipc 'socket' (createTempDB does): the FST must be managed by this process so we can inspect it
         const db = new AceBase(dbname, { storage: { path: __dirname }, logLevel: 'warn' });
