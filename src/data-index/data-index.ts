@@ -545,7 +545,7 @@ export class DataIndex {
      * Rebuilds the index tree. Closes the index file, but does not release the lock: the caller can reopen
      * the tree with `_getTree` using the same lock, and must release it when done
      */
-    async _rebuild(idx: { tree: BinaryBPlusTree; close(): Promise<void>; release(): void; }) {
+    async _rebuild(idx: { tree: BinaryBPlusTree; close(): Promise<void>; }) {
         // Rebuild by writing to temp file
         const newIndexFile = this.fileName + '.tmp';
         const fd = await pfs.open(newIndexFile, pfs.flags.write);
