@@ -1,5 +1,5 @@
 import { PathInfo, Utils, ID, ColorStyle, Transport, type LoggerPlugin } from 'acebase-core';
-import { ThreadSafe } from '../thread-safe';
+import { ThreadSafe, ThreadSafeLock } from '../thread-safe';
 import type { Storage } from '../storage';
 import { pfs } from '../promise-fs';
 import { BPlusTreeBuilder, BPlusTree, BinaryBPlusTree, BinaryBPlusTreeLeafEntry, BinaryWriter, BinaryReader, BlacklistingSearchOperator } from '../btree';
@@ -541,7 +541,11 @@ export class DataIndex {
         return this._processTreeOperations(path, operations);
     }
 
-    async _rebuild(idx: { tree: BinaryBPlusTree; close(): Promise<void>; release(): void; }) {
+    /**
+     * Rebuilds the index tree. Closes the index file, but does not release the lock: the caller can reopen
+     * the tree with `_getTree` using the same lock, and must release it when done
+     */
+    async _rebuild(idx: { tree: BinaryBPlusTree; close(): Promise<void>; }) {
         // Rebuild by writing to temp file
         const newIndexFile = this.fileName + '.tmp';
         const fd = await pfs.open(newIndexFile, pfs.flags.write);
@@ -599,13 +603,11 @@ export class DataIndex {
             };
             await renameFile();
             this.state = DataIndex.STATE.READY;
-            idx.release();
         }
         catch(err) {
             this.logger.error('Index rebuild error: ', err);
             this.state = DataIndex.STATE.ERROR;
             this._buildError = err;
-            idx.release();
             throw err;
         }
     }
@@ -616,6 +618,7 @@ export class DataIndex {
             throw new Error('Cannot update index because there was an error building it');
         }
         let idx = await this._getTree('exclusive');
+        const lock = idx.lock; // Released once all operations have been processed (or failed)
         // const oldEntry = tree.find(keyValues.oldValue);
 
         const go = async (retry = 0) => {
@@ -623,7 +626,6 @@ export class DataIndex {
             try {
                 await idx.tree.transaction(operations);
                 // Index updated
-                idx.release();
                 return false; // "not rebuilt"
             }
             catch(err) {
@@ -634,16 +636,23 @@ export class DataIndex {
                     throw new Error(`DEV ERROR: unable to process operations because tree was rebuilt, and that didn't help?! --> ${err.stack}`);
                 }
 
-                await this._rebuild(idx); // rebuild calls idx.close() and .release()
+                await this._rebuild(idx); // rebuild calls idx.close(), but keeps the lock
 
-                // Process left-over operations
+                // Process left-over operations. Keep the lock we already have: if we released it, other
+                // updates could change the rebuilt tree before we retry, causing the same error (see #231)
                 this.logger.trace('Index was rebuilt, retrying pending operations');
-                idx = await this._getTree('exclusive');
+                idx = await this._getTree('exclusive', lock);
                 await go(retry + 1);
                 return true; // "rebuilt"
             }
         };
-        const rebuilt = await go();
+        let rebuilt: boolean;
+        try {
+            rebuilt = await go();
+        }
+        finally {
+            lock.release();
+        }
 
         // this.logger.info(`Released update lock on index ${this.description}`.colorize(ColorStyle.blue));
         const doneTime = Date.now();
@@ -2134,7 +2143,12 @@ export class DataIndex {
         }
     }
 
-    async _getTree (lockMode: 'shared'|'exclusive' = 'exclusive') {
+    /**
+     * Opens the index tree and locks it
+     * @param lockMode lock mode to acquire, ignored if `existingLock` is given
+     * @param existingLock lock that is already held by the caller, to reopen the tree without releasing it
+     */
+    async _getTree (lockMode: 'shared'|'exclusive' = 'exclusive', existingLock?: ThreadSafeLock) {
         // File is now opened the first time it is requested, only closed when it needs to be rebuilt or removed
         // This enables the tree to keep its FST state in memory.
         // Also enabled "autoGrow" again, this allows the tree to grow instead of being rebuilt every time it needs
@@ -2143,7 +2157,7 @@ export class DataIndex {
             throw new Error(`Can't open index ${this.description} with state "${this.state}"`);
         }
 
-        const lock = await this._lock(lockMode);
+        const lock = existingLock ?? await this._lock(lockMode);
         if (!this._idx) {
             // File being opened for the first time (or after a rebuild)
             const fd = await pfs.open(this.fileName, pfs.flags.readAndWrite);
@@ -2173,6 +2187,8 @@ export class DataIndex {
         }
         return {
             tree: this._idx.tree,
+            /** The acquired tree lock */
+            lock,
             /** Closes the index file, does not release the lock! */
             close: async () => {
                 const fd = this._idx.fd;

@@ -3302,8 +3302,12 @@ export class BinaryBPlusTree {
                 const leafStartKeys = [];
                 let entriesFromLastLeafStart = 0;
 
+                // Keys of the most recent entries, used to rebalance the last 2 leafs when done
+                const tailKeys = [] as NodeEntryKeyType[];
+                const maxTailKeys = entriesPerLeaf * 2;
+
                 // TODO: add repairMode to _getFirstLeaf
-                let leaf = await this._getFirstLeaf();
+                let leaf: BinaryBPlusTreeLeaf | null = await this._getFirstLeaf();
                 let loop = 1;
                 while (leaf) {
                     mark(`getLeafStartKeys.loop${loop++}`);
@@ -3349,14 +3353,31 @@ export class BinaryBPlusTree {
                         }
                     }
 
+                    for (const entry of leaf.entries) {
+                        tailKeys.push(entry.key);
+                    }
+                    if (tailKeys.length > maxTailKeys * 2) {
+                        tailKeys.splice(0, tailKeys.length - maxTailKeys);
+                    }
+
                     //this.logger.info(`Processed ${leafsSeen} leafs in source tree`);
                     leaf = leaf.getNext ? await leaf.getNext(options.repairMode) : null;
+                }
+
+                if (leafStartKeys.length > 1 && entriesFromLastLeafStart < Math.ceil(entriesPerLeaf / 2)) {
+                    // The last leaf would be less than half full. Spread the entries of the last 2 leafs
+                    // evenly instead. Otherwise, the last leaf could end up with a single entry while its
+                    // parent node has only 1 entry: removing that key then requires a rebuild, which would
+                    // create the exact same tree again and the removal would fail forever (see #231)
+                    const combinedEntries = entriesPerLeaf + entriesFromLastLeafStart;
+                    const lastLeafEntries = Math.floor(combinedEntries / 2);
+                    leafStartKeys[leafStartKeys.length - 1] = tailKeys[tailKeys.length - lastLeafEntries];
                 }
                 mark('getLeafStartKeys.end');
                 return leafStartKeys;
             };
 
-            let lastLeaf: BinaryBPlusTreeLeaf = null;
+            let lastLeaf: BinaryBPlusTreeLeaf | null = null;
             let getEntryCalls = 1;
             /**
              * Gets next leaf's entries
