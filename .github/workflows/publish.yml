@@ -57,6 +57,12 @@ jobs:
           git commit -m "chore: release ${{ github.ref_name }} [skip ci]"
           git push origin HEAD:"$TARGET_BRANCH"
 
+          # Move the tag to the version bump commit, so the tagged source
+          # contains the matching package.json version. Pushing with
+          # GITHUB_TOKEN does not trigger a new workflow run.
+          git tag -f "$GITHUB_REF_NAME" HEAD
+          git push -f origin "refs/tags/$GITHUB_REF_NAME"
+
       - name: Resolve file dependencies to npm versions
         # Replaces any "file:..." dependency entries with the latest published
         # npm version. This is needed because acebase-core is referenced as a
