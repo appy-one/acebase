@@ -102,16 +102,30 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           PREVIOUS_TAG=$(git tag --sort=-version:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | grep -v "^${GITHUB_REF_NAME}$" | head -1 || true)
-          START_TAG_ARGS=()
+          PREVIOUS_TAG_ARGS=()
           if [ -n "$PREVIOUS_TAG" ]; then
             echo "Generating notes from ${PREVIOUS_TAG} to ${GITHUB_REF_NAME}"
-            START_TAG_ARGS=(--notes-start-tag "$PREVIOUS_TAG")
+            PREVIOUS_TAG_ARGS=(-f previous_tag_name="$PREVIOUS_TAG")
           fi
+
+          # gh can only prepend text to generated notes, so fetch them
+          # through the API and append the footer ourselves.
+          gh api "repos/${GITHUB_REPOSITORY}/releases/generate-notes" \
+            -f tag_name="$GITHUB_REF_NAME" \
+            "${PREVIOUS_TAG_ARGS[@]}" \
+            --jq .body > release_notes.md
+
+          cat >> release_notes.md <<'EOF'
+
+          Do you like AceBase? 👇🏼
+
+          [![Sponsor AceBase](https://user-images.githubusercontent.com/26569719/168233053-8e56b243-4140-40ab-9a30-4cb3cc149bfe.svg)](https://github.com/sponsors/appy-one) &nbsp; [![contribute](https://user-images.githubusercontent.com/26569719/169265318-30c4c6a5-7c89-46a0-a7a2-ef433a8192f4.svg)](https://github.com/appy-one/acebase#contributing)
+          EOF
+          cat release_notes.md
 
           gh release create "$GITHUB_REF_NAME" \
             --title "$GITHUB_REF_NAME" \
-            --generate-notes \
-            "${START_TAG_ARGS[@]}" \
+            --notes-file release_notes.md \
             ${{ steps.version.outputs.IS_RC == 'true' && '--prerelease' || '' }}
 
       - name: Publish to npm
