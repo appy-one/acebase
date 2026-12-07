@@ -122,7 +122,13 @@ export class AceBaseStorage extends Storage {
                     case 'index.update': {
                         const index = this.indexes.list().find(index => index.fileName === request.fileName);
                         if (!index) { return reply({ ok: false, reason: `Index ${request.fileName} not found` }); }
-                        await index.handleRecordUpdate(request.path, request.oldValue, request.newValue);
+                        try {
+                            await index.handleRecordUpdate(request.path, request.oldValue, request.newValue);
+                        }
+                        finally {
+                            // Notify workers before replying, so the requesting worker won't use outdated index data (see issue #225)
+                            index.notifyUpdated();
+                        }
                         return reply({ ok: true });
                     }
                     default: {
@@ -157,6 +163,11 @@ export class AceBaseStorage extends Storage {
                 }
                 case 'index.deleted': {
                     return this.indexes.remove(notification.fileName);
+                }
+                case 'index.updated': {
+                    // Index was updated (and possibly rebuilt) by the master, see issue #225
+                    const index = this.indexes.list().find(index => index.fileName === notification.fileName);
+                    return index?.handleExternalUpdate(notification.generation);
                 }
                 default: {
                     throw new Error(`Unknown ipc notification "${notification.type}"`);

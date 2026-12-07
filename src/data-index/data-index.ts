@@ -196,6 +196,17 @@ export class DataIndex {
     };
     private _idx?: { fd: number; tree: BinaryBPlusTree };
 
+    /**
+     * Increments each time the index file is replaced by a rebuild. Used to let IPC workers know
+     * they have to reopen the file, because their open file descriptor still points to the old (deleted) file
+     */
+    private _generation = 0;
+
+    /**
+     * Set on IPC workers when the master replaced the index file, the tree is reopened upon next use
+     */
+    private _reopenTree = false;
+
     private _fileName?: string;
 
     public logger: LoggerPlugin;
@@ -602,9 +613,14 @@ export class DataIndex {
                 }
             };
             await renameFile();
+            this._generation++;
             this.state = DataIndex.STATE.READY;
+
+            // Let IPC workers know the index file was replaced. Also done after each update, but
+            // updates might have been queued during the rebuild (see issue #225)
+            this.notifyUpdated();
         }
-        catch(err) {
+        catch(err: any) {
             this.logger.error('Index rebuild error: ', err);
             this.state = DataIndex.STATE.ERROR;
             this._buildError = err;
@@ -666,6 +682,30 @@ export class DataIndex {
 
     clearCache(forPath: string) {
         this._cache.clear(); // TODO: check which cache results should be adjusted intelligently
+    }
+
+    /**
+     * Notifies IPC workers that this index was updated by the master, so they can clear their
+     * query cache and reopen the index file if it was rebuilt. Does nothing if this is not the IPC master.
+     */
+    notifyUpdated() {
+        const ipc = this.storage.ipc;
+        if (!ipc.isMaster) { return; }
+        ipc.sendNotification({ type: 'index.updated', fileName: this.fileName, generation: this._generation });
+    }
+
+    /**
+     * Handles an `index.updated` IPC notification from the master (workers only): the index was updated
+     * by the master, cached query results are outdated. If the master has rebuilt the index, its file was
+     * replaced and our open file descriptor points to the old (deleted) file: the tree must be reopened.
+     * @param generation the master's index generation, increments with each rebuild
+     */
+    handleExternalUpdate(generation: number) {
+        this._cache.clear();
+        if (generation !== this._generation) {
+            this._generation = generation;
+            this._reopenTree = true;
+        }
     }
 
     async _processUpdateQueue() {
@@ -2158,9 +2198,33 @@ export class DataIndex {
         }
 
         const lock = existingLock ?? await this._lock(lockMode);
+        if (this._reopenTree && this._idx) {
+            // The IPC master rebuilt the index, our open file is outdated (see issue #225)
+            const fd = this._idx.fd;
+            delete this._idx;
+            await pfs.close(fd).catch(err => {
+                this.logger.warn(`Could not close outdated index file "${this.fileName}":`, err);
+            });
+        }
+        this._reopenTree = false;
         if (!this._idx) {
             // File being opened for the first time (or after a rebuild)
-            const fd = await pfs.open(this.fileName, pfs.flags.readAndWrite);
+            let fd: number | undefined;
+            try {
+                fd = await pfs.open(this.fileName, pfs.flags.readAndWrite);
+
+                // Read header_length (located after 10 byte signature and 1 byte layout_version), the tree is located
+                // right after the header. Its length might have changed if the index was rebuilt by another process
+                const { bytesRead, buffer } = await pfs.read(fd, Buffer.alloc(4), 0, 4, 11);
+                if (bytesRead === 4) {
+                    this.trees.default.fileIndex = (buffer[0] << 24) | (buffer[1] << 16) | (buffer[2] << 8) | buffer[3];
+                }
+            }
+            catch (err) {
+                if (typeof fd === 'number') { await pfs.close(fd).catch(() => { /* ignore */ }); }
+                if (!existingLock) { lock.release(); }
+                throw err;
+            }
             const reader = async (index: number, length: number) => {
                 const buffer = Buffer.alloc(length);
                 const { bytesRead } = await pfs.read(fd, buffer, 0, length, this.trees.default.fileIndex + index);
@@ -2191,8 +2255,12 @@ export class DataIndex {
             lock,
             /** Closes the index file, does not release the lock! */
             close: async () => {
+                if (!this._idx) {
+                    this.logger.error(`Attempt to close the already closed index file "${this.fileName}"`);
+                    return;
+                }
                 const fd = this._idx.fd;
-                this._idx = null;
+                delete this._idx;
                 await pfs.close(fd)
                     .catch(err => {
                         this.logger.warn(`Could not close index file "${this.fileName}":`, err);

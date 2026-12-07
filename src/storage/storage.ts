@@ -748,6 +748,19 @@ export class Storage extends SimpleEventEmitter {
         // TODO: Let indexes subscribe to "mutations" event, saves a lot of work because we are preparing
         // before/after copies of the relevant data here, and then the indexes go check what data changed...
         const indexUpdates = [] as Promise<unknown>[];
+        const updateIndex = (index: DataIndex, path: string, oldValue: any, newValue: any): Promise<void> => {
+            if (this.ipc.isMaster) {
+                // Update the index ourselves, then notify workers so they won't use outdated index data (see issue #225)
+                return index.handleRecordUpdate(path, oldValue, newValue).finally(() => index.notifyUpdated());
+            }
+            // Have the master update the index. Note that the request itself succeeds even if the update failed
+            return this.ipc.sendRequest({ type: 'index.update', fileName: index.fileName, path, oldValue, newValue })
+                .then((result: { ok: boolean; reason?: string }) => {
+                    if (result?.ok === false) {
+                        throw new Error(`Failed to update index ${index.description}: ${result.reason}`);
+                    }
+                });
+        };
         indexes.map(index => ({ index, keys: PathInfo.getPathKeys(index.path) }))
             .sort((a, b) => {
                 // Deepest paths should fire first, then bubble up the tree
@@ -773,9 +786,7 @@ export class Storage extends SimpleEventEmitter {
                 if (trailKeys.length === 0) {
                     assert(pathKeys.length === indexPathKeys.length, 'check logic');
                     // Index is on updated path
-                    const p = this.ipc.isMaster
-                        ? index.handleRecordUpdate(topEventPath, oldValue, newValue)
-                        : this.ipc.sendRequest({ type: 'index.update', fileName: index.fileName, path: topEventPath, oldValue, newValue });
+                    const p = updateIndex(index, topEventPath, oldValue, newValue);
                     indexUpdates.push(p);
                     return; // next index
                 }
@@ -826,9 +837,7 @@ export class Storage extends SimpleEventEmitter {
                 };
                 const results = getAllIndexUpdates(topEventPath, oldValue, newValue);
                 results.forEach(result => {
-                    const p = this.ipc.isMaster
-                        ? index.handleRecordUpdate(result.path, result.oldValue, result.newValue)
-                        : this.ipc.sendRequest({ type: 'index.update', fileName: index.fileName, path: result.path, oldValue: result.oldValue, newValue: result.newValue });
+                    const p = updateIndex(index, result.path, result.oldValue, result.newValue);
                     indexUpdates.push(p);
                 });
             });
@@ -1105,7 +1114,8 @@ export class Storage extends SimpleEventEmitter {
 
         // Wait for all index updates to complete
         if (options.waitForIndexUpdates === false) {
-            indexUpdates.splice(0); // Remove all index update promises, so we don't wait for them to resolve
+            // Remove all index update promises, so we don't wait for them to resolve. Log errors to prevent unhandled rejections
+            indexUpdates.splice(0).forEach(p => p.catch(err => this.logger.error('Index update failed:', err)));
         }
         await Promise.all(indexUpdates);
         defer(triggerAllEvents); // Delayed execution
