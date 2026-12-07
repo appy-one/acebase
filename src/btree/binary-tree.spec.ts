@@ -566,3 +566,66 @@ describe('Non-unique Binary B+Tree', () => {
         expect(result.values.length).toEqual(3 * VALUES_PER_KEY);
     });
 });
+
+describe('Binary B+Tree rebuild', () => {
+    // Issue #231: removing many keys from an index could fail with "leaf is now empty and parent node has
+    // only 1 entry, tree will have to be rebuilt", even after rebuilding. A rebuild filled all leafs except
+    // the last one, which could end up with a single entry under a parent node with only 1 entry. Removing
+    // that key needs a rebuild, which created the exact same tree again, so the removal kept failing.
+    const debug = new DebugLogger('error', 'B+Tree');
+    const recordPointer = (i: number) => [i & 255, (i >> 8) & 255, 0, 0];
+    const keyFor = (i: number) => `k${i.toString().padStart(6, '0')}`;
+
+    const load = (bytes: number[], id: string) => {
+        const tree = new BinaryBPlusTree({ readFn: bytes, logger: debug });
+        tree.id = id;
+        tree.autoGrow = false;
+        return tree;
+    };
+    const rebuild = async (tree: BinaryBPlusTree) => {
+        const bytes = [] as number[];
+        await tree.rebuild(BinaryWriter.forArray(bytes));
+        return load(bytes, tree.id);
+    };
+    const createTree = async (n: number) => {
+        // Non-unique, like data indexes
+        const tree = new BPlusTree(255, false);
+        for (let i = 0; i < n; i++) {
+            tree.add(keyFor(i), recordPointer(i));
+        }
+        const bytes = [] as number[];
+        await tree.toBinary(true, BinaryWriter.forArray(bytes));
+        return rebuild(load(bytes, ID.generate()));
+    };
+    /** Removes a key the way DataIndex does: if it fails, rebuild the tree and try once more */
+    const removeWithRetry = async (tree: BinaryBPlusTree, i: number) => {
+        const op = () => tree.transaction([BinaryBPlusTree.TransactionOperation.remove(keyFor(i), recordPointer(i))]);
+        try {
+            await op();
+        }
+        catch (err) {
+            tree = await rebuild(tree);
+            await op();
+        }
+        return tree;
+    };
+
+    it('does not leave a last leaf that cannot be emptied', async () => {
+        // With 255 max entries and a 95% fill factor, leafs get 242 entries. 243 entries used to
+        // result in a last leaf with 1 entry, under a parent node with 1 entry.
+        let tree = await createTree(243);
+        tree = await removeWithRetry(tree, 242);
+        expect(await tree.find(keyFor(242))).toBeNull();
+        expect(await tree.find(keyFor(241))).not.toBeNull();
+    });
+
+    it('can remove all keys in descending order', async () => {
+        const n = 1000;
+        let tree = await createTree(n);
+        for (let i = n - 1; i >= 0; i--) {
+            tree = await removeWithRetry(tree, i);
+        }
+        const result = await tree.search('exists', undefined, { entries: true });
+        expect(result.entries.length).toEqual(0);
+    });
+});
