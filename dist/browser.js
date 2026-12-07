@@ -11140,6 +11140,19 @@ class Storage extends acebase_core_1.SimpleEventEmitter {
         // TODO: Let indexes subscribe to "mutations" event, saves a lot of work because we are preparing
         // before/after copies of the relevant data here, and then the indexes go check what data changed...
         const indexUpdates = [];
+        const updateIndex = (index, path, oldValue, newValue) => {
+            if (this.ipc.isMaster) {
+                // Update the index ourselves, then notify workers so they won't use outdated index data (see issue #225)
+                return index.handleRecordUpdate(path, oldValue, newValue).finally(() => index.notifyUpdated());
+            }
+            // Have the master update the index. Note that the request itself succeeds even if the update failed
+            return this.ipc.sendRequest({ type: 'index.update', fileName: index.fileName, path, oldValue, newValue })
+                .then((result) => {
+                if ((result === null || result === void 0 ? void 0 : result.ok) === false) {
+                    throw new Error(`Failed to update index ${index.description}: ${result.reason}`);
+                }
+            });
+        };
         indexes.map(index => ({ index, keys: acebase_core_1.PathInfo.getPathKeys(index.path) }))
             .sort((a, b) => {
             // Deepest paths should fire first, then bubble up the tree
@@ -11167,9 +11180,7 @@ class Storage extends acebase_core_1.SimpleEventEmitter {
             if (trailKeys.length === 0) {
                 (0, assert_js_1.assert)(pathKeys.length === indexPathKeys.length, 'check logic');
                 // Index is on updated path
-                const p = this.ipc.isMaster
-                    ? index.handleRecordUpdate(topEventPath, oldValue, newValue)
-                    : this.ipc.sendRequest({ type: 'index.update', fileName: index.fileName, path: topEventPath, oldValue, newValue });
+                const p = updateIndex(index, topEventPath, oldValue, newValue);
                 indexUpdates.push(p);
                 return; // next index
             }
@@ -11219,9 +11230,7 @@ class Storage extends acebase_core_1.SimpleEventEmitter {
             };
             const results = getAllIndexUpdates(topEventPath, oldValue, newValue);
             results.forEach(result => {
-                const p = this.ipc.isMaster
-                    ? index.handleRecordUpdate(result.path, result.oldValue, result.newValue)
-                    : this.ipc.sendRequest({ type: 'index.update', fileName: index.fileName, path: result.path, oldValue: result.oldValue, newValue: result.newValue });
+                const p = updateIndex(index, result.path, result.oldValue, result.newValue);
                 indexUpdates.push(p);
             });
         });
@@ -11477,7 +11486,8 @@ class Storage extends acebase_core_1.SimpleEventEmitter {
         };
         // Wait for all index updates to complete
         if (options.waitForIndexUpdates === false) {
-            indexUpdates.splice(0); // Remove all index update promises, so we don't wait for them to resolve
+            // Remove all index update promises, so we don't wait for them to resolve. Log errors to prevent unhandled rejections
+            indexUpdates.splice(0).forEach(p => p.catch(err => this.logger.error('Index update failed:', err)));
         }
         await Promise.all(indexUpdates);
         defer(triggerAllEvents); // Delayed execution
