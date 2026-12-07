@@ -94,31 +94,24 @@ jobs:
       - name: Build
         run: npm run build
 
-      - name: Generate release notes
-        id: notes
-        run: |
-          CURRENT_TAG="${GITHUB_REF_NAME}"
-          PREVIOUS_TAG=$(git tag --sort=-version:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | grep -v "^${CURRENT_TAG}$" | head -1)
-
-          if [ -n "$PREVIOUS_TAG" ]; then
-            echo "Generating notes from ${PREVIOUS_TAG} to ${CURRENT_TAG}"
-            NOTES=$(git log "${PREVIOUS_TAG}..${CURRENT_TAG}" --pretty=format:"- %s (%h)" --no-merges)
-          else
-            echo "No previous tag found, using all commits"
-            NOTES=$(git log --pretty=format:"- %s (%h)" --no-merges)
-          fi
-
-          # Write to a file to avoid quoting/escaping issues
-          printf '%s\n' "$NOTES" > release_notes.md
-          cat release_notes.md
-
       - name: Create GitHub release
+        # Uses GitHub's generated release notes (What's Changed, New
+        # Contributors, Full Changelog), starting from the previous stable tag
+        # so release candidates are skipped.
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          PREVIOUS_TAG=$(git tag --sort=-version:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | grep -v "^${GITHUB_REF_NAME}$" | head -1 || true)
+          START_TAG_ARGS=()
+          if [ -n "$PREVIOUS_TAG" ]; then
+            echo "Generating notes from ${PREVIOUS_TAG} to ${GITHUB_REF_NAME}"
+            START_TAG_ARGS=(--notes-start-tag "$PREVIOUS_TAG")
+          fi
+
           gh release create "$GITHUB_REF_NAME" \
             --title "$GITHUB_REF_NAME" \
-            --notes-file release_notes.md \
+            --generate-notes \
+            "${START_TAG_ARGS[@]}" \
             ${{ steps.version.outputs.IS_RC == 'true' && '--prerelease' || '' }}
 
       - name: Publish to npm
