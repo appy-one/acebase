@@ -157,7 +157,13 @@ async function main() {
     }
     finally {
         server.close();
-        fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 });
+        try {
+            // Chrome helper processes may still be writing to the profile dirs for a moment after Chrome exited
+            fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 500 });
+        }
+        catch (err) {
+            console.warn(`Could not remove temporary dir ${tmpDir}: ${err.message}`);
+        }
     }
 
     console.log(failures === 0 ? `\nAll ${pages.length} browser test page(s) passed` : `\n${failures} failure(s)`);
