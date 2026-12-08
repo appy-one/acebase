@@ -295,37 +295,4 @@ export class BPlusTreeBuilder {
 
         return tree;
     }
-
-    dumpToFile(filename: string) {
-        // eslint-disable-next-line @typescript-eslint/no-var-requires
-        const fs = require('fs');
-        fs.appendFileSync(filename, this.uniqueKeys + '\n');
-        fs.appendFileSync(filename, this.fillFactor + '\n');
-        for (const [key, val] of this.list) {
-            const json = JSON.stringify({ key, val }) + '\n';
-            fs.appendFileSync(filename, json);
-        }
-    }
-
-    static fromFile(filename: string) {
-        // eslint-disable-next-line @typescript-eslint/no-var-requires
-        const fs = require('fs');
-        const entries = (fs.readFileSync(filename, 'utf8') as string)
-            .split('\n')
-            .map(str => str.length > 0 ? JSON.parse(str) : '');
-
-        const last = entries.pop(); // Remove last empty one (because split \n)
-        assert(last === '');
-        const uniqueKeys = entries.shift() === 'true';
-        const fillFactor = parseInt(entries.shift());
-        const builder = new BPlusTreeBuilder(uniqueKeys, fillFactor);
-        // while(entries.length > 0) {
-        //     let entry = entries.shift();
-        //     builder.list.set(entry.key, entry.val);
-        // }
-        for (let i = 0; i < entries.length; i++) {
-            builder.list.set(entries[i].key, entries[i].val);
-        }
-        return builder;
-    }
 }

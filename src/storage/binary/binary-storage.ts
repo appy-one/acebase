@@ -1,4 +1,3 @@
-import * as fs from 'fs';
 import { NodeCache } from '../../node-cache.js';
 import { AceBaseStorageSettings } from './binary-storage-settings.js';
 import { InternalDataRetrievalOptions, IWriteNodeResult, Storage, StorageEnv } from '../index.js';
@@ -826,28 +825,40 @@ export class AceBaseStorage extends Storage {
         };
 
         // Open or create database
-        const exists = fs.existsSync(this.fileName);
-        if (exists) {
-            // Open
-            openDatabaseFile(false);
-        }
-        else if (settings.readOnly) {
-            throw new Error(`Cannot create readonly database "${name}"`);
-        }
-        else if (!this.ipc.isMaster) {
-            // Prevent race condition - let master process create database, poll for existance
-            const poll = () => {
-                setTimeout(async () => {
-                    const exists = await pfs.exists(this.fileName);
-                    if (exists) { openDatabaseFile(); }
-                    else { poll(); }
-                }, 1000); // Wait 1s before trying again
-            };
-            poll();
+        const openOrCreate = (exists: boolean) => {
+            if (exists) {
+                // Open
+                openDatabaseFile(false);
+            }
+            else if (settings.readOnly) {
+                throw new Error(`Cannot create readonly database "${name}"`);
+            }
+            else if (!this.ipc.isMaster) {
+                // Prevent race condition - let master process create database, poll for existance
+                const poll = () => {
+                    setTimeout(async () => {
+                        const exists = await pfs.exists(this.fileName);
+                        if (exists) { openDatabaseFile(); }
+                        else { poll(); }
+                    }, 1000); // Wait 1s before trying again
+                };
+                poll();
+            }
+            else {
+                // Create new file
+                createDatabaseFile();
+            }
+        };
+        if (pfs.fs) {
+            // Node.js: check synchronously, so errors are thrown from the constructor
+            openOrCreate(pfs.fs.existsSync(this.fileName));
         }
         else {
-            // Create new file
-            createDatabaseFile();
+            // Browser fs (IndexedDB) has no synchronous api
+            pfs.exists(this.fileName).then(openOrCreate).catch(err => {
+                this.logger.error(err);
+                this.emit('error', err);
+            });
         }
 
         this.ipc.once('exit', code => {
@@ -876,7 +887,9 @@ export class AceBaseStorage extends Storage {
             // convert it to a Buffer instance or fs.write will FAIL.
             buffer = Buffer.from(buffer.buffer, buffer.byteOffset, buffer.byteLength);
         }
-        console.assert(buffer instanceof Buffer, 'buffer argument must be a Buffer or Uint8Array');
+        else if (!(buffer instanceof Buffer || buffer instanceof Uint8Array)) {
+            throw new Error('DEV ERROR: buffer argument must be a Buffer or Uint8Array');
+        }
         if (length === -1) {
             length = buffer.byteLength;
         }
