@@ -60,7 +60,8 @@ if (typeof (globalThis as any).Buffer === 'undefined') {
 }
 
 export abstract class pfs {
-    static get hasFileSystem() { return true; }
+    /** The file system is stored in IndexedDB */
+    static get hasFileSystem() { return typeof indexedDB !== 'undefined'; }
     static get fs(): null { return null; }
     static get flags() {
         return flags;

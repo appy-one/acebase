@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>LocalStorage and IndexedDB custom storages</title>
+    <script src="/helper.js"></script>
+    <script src="/acebase.js"></script>
+</head>
+<body>
+<script>
+// The LocalStorage and IndexedDB storages are custom storages. Indexes are stored in files on the IndexedDB file system:
+// LocalStorage must not use them, it has to work in browsers without IndexedDB.
+runTest(async ({ ok }) => {
+    const { AceBase } = acebase;
+    const users = {};
+    for (let i = 0; i < 50; i++) {
+        users[`u${i}`] = { name: `user${i}`, age: i % 10 };
+    }
+
+    // LocalStorage: no index support, queries still work
+    const lsDb = AceBase.WithLocalStorage('lstest', { logLevel: 'error', temp: true });
+    await lsDb.ready();
+    ok(lsDb.api.storage.indexes.supported === false, 'LocalStorage: indexes not supported');
+    let error = null;
+    await lsDb.indexes.create('users', 'age').catch(err => { error = err; });
+    ok(error !== null, `LocalStorage: creating an index fails (${error?.message})`);
+    await lsDb.ref('users').set(users);
+    let count = await lsDb.query('users').filter('age', '==', 3).count();
+    ok(count === 5, `LocalStorage: query without index (${count} of 5 results)`);
+    const fsDbs = (await indexedDB.databases()).filter(d => d.name.startsWith('acebase-fs'));
+    ok(fsDbs.length === 0, `LocalStorage: IndexedDB file system not used (${fsDbs.map(d => d.name).join(', ')})`);
+    await lsDb.close();
+
+    // IndexedDB: indexes are supported
+    const idbDb = AceBase.WithIndexedDB('idbtest', { logLevel: 'error' });
+    await idbDb.ready();
+    ok(idbDb.api.storage.indexes.supported === true, 'IndexedDB: indexes supported');
+    await idbDb.ref('users').set(users);
+    await idbDb.indexes.create('users', 'age');
+    count = await idbDb.query('users').filter('age', '==', 3).count();
+    ok(count === 5, `IndexedDB: indexed query (${count} of 5 results)`);
+    await idbDb.close();
+});
+</script>
+</body>
+</html>

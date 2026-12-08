@@ -18934,7 +18934,8 @@ if (typeof globalThis.Buffer === 'undefined') {
     globalThis.Buffer = BrowserBuffer;
 }
 class pfs {
-    static get hasFileSystem() { return true; }
+    /** The file system is stored in IndexedDB */
+    static get hasFileSystem() { return typeof indexedDB !== 'undefined'; }
     static get fs() { return null; }
     static get flags() {
         return flags_js_1.flags;
@@ -25631,7 +25632,7 @@ const promise_fs_1 = require("../promise-fs");
 */
 async function createIndex(context, path, key, options) {
     if (!context.storage.indexes.supported) {
-        throw new Error('Indexes are not supported in current environment because it requires Node.js fs');
+        throw new Error('Indexes are not supported by this storage or in the current environment: they need the Node.js fs or IndexedDB');
     }
     // path = path.replace(/\/\*$/, ""); // Remove optional trailing "/*"
     const { ipc, logger, indexes, storage } = context;
@@ -25898,6 +25899,12 @@ class CustomStorageSettings extends index_1.StorageSettings {
          * @default true
          */
         this.locking = true;
+        /**
+         * Whether indexes can be used. AceBase stores indexes in files (in the browser: in IndexedDB),
+         * set to false if your storage must not depend on those.
+         * @default true
+         */
+        this.indexes = true;
         if (typeof settings !== 'object') {
             throw new Error('settings missing');
         }
@@ -25910,6 +25917,7 @@ class CustomStorageSettings extends index_1.StorageSettings {
         this.name = settings.name;
         // this.info = `${this.name || 'CustomStorage'} realtime database`;
         this.locking = settings.locking !== false;
+        this.indexes = settings.indexes !== false;
         if (this.locking) {
             this.lockTimeout = typeof settings.lockTimeout === 'number' ? settings.lockTimeout : 120;
         }
@@ -25973,6 +25981,9 @@ class CustomStorage extends index_1.Storage {
     constructor(dbname, settings, env) {
         super(dbname, settings, env);
         this._customImplementation = settings;
+        if (settings.indexes === false) {
+            Object.defineProperty(this.indexes, 'supported', { get: () => false });
+        }
         this._init();
     }
     async _init() {
@@ -27346,6 +27357,9 @@ function createLocalStorageInstance(dbname, init = {}) {
         locking: true,
         removeVoidProperties: settings.removeVoidProperties,
         maxInlineValueSize: settings.maxInlineValueSize,
+        // In the browser, indexes would be stored in IndexedDB: LocalStorage must work without it.
+        // With a provider (eg node-localstorage in Node.js), indexes are stored in files
+        indexes: !!settings.provider,
         async ready() {
             // LocalStorage is always ready
         },
