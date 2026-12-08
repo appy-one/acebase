@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>AceBase binary storage in the browser</title>
+    <script src="/helper.js"></script>
+    <script src="/acebase.binary.js"></script>
+</head>
+<body>
+<script>
+// AceBase with its binary storage engine (AceBaseStorage) running on the IndexedDB backed fs
+runTest(async ({ ok }) => {
+    const { AceBase } = acebase;
+    const open = async () => {
+        const db = new AceBase('browsertest', { logLevel: 'error', storage: { path: 'dbs' } });
+        await db.ready();
+        return db;
+    };
+
+    let db = await open();
+    ok(db.api.storage.constructor.name === 'AceBaseStorage', `uses binary storage (${db.api.storage.constructor.name})`);
+    ok(db.api.storage.indexes.supported, 'indexes are supported');
+
+    await db.ref('test').set({ text: 'hello', num: 42, bin: new Uint8Array([1, 2, 3]).buffer });
+    await db.ref('test').update({ text: 'updated', added: new Date() });
+    let snap = await db.ref('test').get();
+    ok(snap.val().text === 'updated' && snap.val().num === 42 && snap.val().added instanceof Date, 'set, update and get');
+    ok(new Uint8Array(snap.val().bin).join(',') === '1,2,3', 'binary value');
+
+    // Enough data to grow the database file beyond its first page
+    const users = {};
+    for (let i = 0; i < 500; i++) {
+        users[`u${i}`] = { name: `user${i}`, age: i % 90, bio: 'some longer text '.repeat(i % 10) };
+    }
+    await db.ref('users').set(users);
+    snap = await db.ref('test').get();
+    ok(snap.val().text === 'updated', 'existing data intact after file growth');
+
+    await db.indexes.create('users', 'age');
+    const byAge = await db.query('users').filter('age', '==', 10).get();
+    ok(byAge.length === 6, `indexed query (${byAge.length} of 6 results)`);
+
+    await db.indexes.create('users', 'bio', { type: 'fulltext' });
+    const fulltext = await db.query('users').filter('bio', 'fulltext:contains', 'longer').get();
+    ok(fulltext.length === 450, `fulltext query (${fulltext.length} of 450 results)`);
+
+    await db.ref('users/u1').remove();
+    const count = await db.ref('users').count();
+    ok(count === 499, `count after remove (${count} of 499)`);
+    await db.close();
+
+    // Reopen: data and indexes must persist in IndexedDB
+    db = await open();
+    snap = await db.ref('users/u42').get();
+    ok(snap.val()?.name === 'user42', 'data persists after reopen');
+    const byAge2 = await db.query('users').filter('age', '==', 42).get();
+    ok(byAge2.length === 6, `index usable after reopen (${byAge2.length} of 6 results)`);
+    await db.close();
+
+    // Temporary index build files must have been removed: 3 files remain (database, 2 indexes).
+    // Storage of removed files is deleted asynchronously, so allow some time
+    let fileDbs;
+    for (let i = 0; i < 20; i++) {
+        fileDbs = (await indexedDB.databases()).filter(d => d.name.startsWith('acebase-fs:'));
+        if (fileDbs.length <= 3) { break; }
+        await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    ok(fileDbs.length === 3, `no leftover files (${fileDbs.length} file databases)`);
+});
+</script>
+</body>
+</html>

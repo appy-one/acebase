@@ -1,0 +1,22 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>AceBase tab (legacy build)</title>
+    <script src="/acebase.legacy.js"></script>
+</head>
+<body>
+<script>
+// A "browser tab" using the legacy build with an IndexedDB storage, see tab.html
+let db;
+window.openDb = async (name) => {
+    db = acebase.AceBase.WithIndexedDB(name, { logLevel: 'error' });
+    await db.ready();
+};
+window.exec = async (code) => {
+    const fn = new Function('db', `return (async () => { ${code} })();`);
+    const result = await fn(db);
+    return JSON.stringify(result ?? null);
+};
+</script>
+</body>
+</html>

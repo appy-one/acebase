@@ -1,0 +1,136 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>AceBase in multiple tabs</title>
+    <script src="/helper.js"></script>
+</head>
+<body>
+<script>
+// Multiple tabs using the same database. Each "tab" is a same-origin iframe with its own AceBase instance: they share
+// IndexedDB, Web Locks and BroadcastChannel, like real tabs. Removing an iframe destroys it without any notice,
+// like a tab that is closed or crashes.
+runTest(async ({ ok, info }) => {
+    const DB_NAME = 'multitab';
+    let tabNr = 0;
+
+    const openTab = async () => {
+        const name = `tab${++tabNr}`;
+        const frame = document.createElement('iframe');
+        frame.src = '/frames/tab.html';
+        await new Promise(resolve => { frame.onload = resolve; document.body.appendChild(frame); });
+        await frame.contentWindow.openDb(DB_NAME);
+        return {
+            name,
+            isMaster: () => frame.contentWindow.isMaster(),
+            exec: async (code) => JSON.parse(await frame.contentWindow.exec(code)),
+            close: () => frame.contentWindow.exec('await db.close();'),
+            kill: () => frame.remove(),
+        };
+    };
+    const waitFor = async (condition, timeout = 5000) => {
+        const started = Date.now();
+        while (!(await condition())) {
+            if (Date.now() - started > timeout) { return false; }
+            await new Promise(resolve => setTimeout(resolve, 50));
+        }
+        return true;
+    };
+
+    // Writes items with a known value, and increments a shared counter in a transaction
+    const writeItems = (tab, count, from) => tab.exec(`
+        for (let i = ${from}; i < ${from + count}; i++) {
+            await db.ref('items/${tab.name}_' + i).set({ tab: '${tab.name}', i, value: i % 10, text: '${tab.name} item ' + i + ' '.repeat(i % 50) });
+            if (i % 10 === 0) {
+                await db.ref('counter').transaction(snap => (snap.val() ?? 0) + 1);
+            }
+        }
+    `);
+    const expected = {}; // tab name => number of items written
+    let expectedCounter = 0;
+    const write = async (tabs, count) => {
+        await Promise.all(tabs.map(tab => writeItems(tab, count, expected[tab.name] ?? 0)));
+        tabs.forEach(tab => {
+            expected[tab.name] = (expected[tab.name] ?? 0) + count;
+            expectedCounter += Math.ceil(count / 10);
+        });
+    };
+
+    // Verifies all items and the counter, as seen by given tab
+    const verify = async (tab, label) => {
+        const result = await tab.exec(`
+            const items = (await db.ref('items').get()).val() ?? {};
+            const counts = {};
+            let bad = [];
+            for (const [key, item] of Object.entries(items)) {
+                counts[item.tab] = (counts[item.tab] ?? 0) + 1;
+                const i = +key.slice(key.indexOf('_') + 1);
+                if (key !== item.tab + '_' + i || item.i !== i || item.value !== i % 10 || item.text !== item.tab + ' item ' + i + ' '.repeat(i % 50)) {
+                    bad.push(key);
+                }
+            }
+            const counter = (await db.ref('counter').get()).val();
+            const indexed = await db.query('items').filter('value', '==', 3).count();
+            return { counts, bad: bad.slice(0, 5), badCount: bad.length, counter, indexed };
+        `);
+        const total = Object.values(expected).reduce((sum, n) => sum + n, 0);
+        const expectedIndexed = Object.values(expected).reduce((sum, n) => sum + Math.floor(n / 10) + (n % 10 > 3 ? 1 : 0), 0);
+        const countsOk = Object.keys(expected).every(name => result.counts[name] === expected[name])
+            && Object.keys(result.counts).length === Object.keys(expected).length;
+        ok(countsOk && result.badCount === 0 && result.counter === expectedCounter && result.indexed === expectedIndexed,
+            `${label} (${tab.name}): ${total} items ${countsOk ? 'ok' : JSON.stringify(result.counts)}, ${result.badCount} corrupt ${JSON.stringify(result.bad)}, `
+            + `counter ${result.counter}/${expectedCounter}, indexed query ${result.indexed}/${expectedIndexed}`);
+    };
+
+    // Three tabs, the first one is the master
+    const tab1 = await openTab();
+    await tab1.exec(`await db.indexes.create('items', 'value');`);
+    const tab2 = await openTab();
+    const tab3 = await openTab();
+    ok(tab1.isMaster() && !tab2.isMaster() && !tab3.isMaster(), 'first tab is the master');
+
+    // Events from other tabs (multipleTabs is on by default)
+    await tab3.exec(`window.added = 0; db.ref('items').on('child_added', () => window.added++, false);`);
+
+    // Concurrent writes and transactions from all tabs
+    await write([tab1, tab2, tab3], 300);
+    await verify(tab2, 'concurrent writes from 3 tabs');
+    await verify(tab3, 'same data seen by another tab');
+    const added = await waitFor(async () => (await tab3.exec('return window.added;')) === 900);
+    ok(added, `child_added events received from other tabs (${await tab3.exec('return window.added;')} of 900)`);
+
+    // The master tab crashes or is closed without notice: the next tab must take over
+    tab1.kill();
+    const masters = (...tabs) => tabs.filter(tab => tab.isMaster()).map(tab => tab.name);
+    const promoted = await waitFor(() => masters(tab2, tab3).length > 0);
+    await new Promise(resolve => setTimeout(resolve, 200)); // a second master would show up right after the first
+    ok(promoted && masters(tab2, tab3).length === 1, `one other tab became the master (${masters(tab2, tab3).join(', ') || 'none'})`);
+    await verify(tab3, 'data intact after master was killed');
+    await write([tab2], 50);
+    await verify(tab3, 'writes by new master');
+    await write([tab3], 50);
+    await verify(tab2, 'writes by worker after master change');
+    await write([tab2, tab3], 300);
+    await verify(tab3, 'writes after master was killed');
+
+    // A new tab joins, the master closes the database properly
+    const tab4 = await openTab();
+    await verify(tab4, 'new tab sees all data');
+    const [master, other] = tab2.isMaster() ? [tab2, tab3] : [tab3, tab2];
+    await Promise.all([write([other, tab4], 200), master.close()]);
+    const promoted2 = await waitFor(() => masters(other, tab4).length > 0);
+    await new Promise(resolve => setTimeout(resolve, 200));
+    ok(promoted2 && masters(other, tab4).length === 1, `one other tab became the master after the master closed the database (${masters(other, tab4).join(', ') || 'none'})`);
+    await write([other, tab4], 200);
+    await verify(tab4, 'writes after master closed the database');
+
+    // Everything must still be there after all tabs are gone
+    other.kill();
+    tab4.kill();
+    master.kill();
+    const tab5 = await openTab();
+    await verify(tab5, 'data intact after reopening');
+    info(`${tabNr} tabs used`);
+});
+</script>
+</body>
+</html>

@@ -1,4 +1,3 @@
-import * as fs from 'fs';
 import { NodeCache } from '../../node-cache.js';
 import { AceBaseStorageSettings } from './binary-storage-settings.js';
 import { InternalDataRetrievalOptions, IWriteNodeResult, Storage, StorageEnv } from '../index.js';
@@ -43,6 +42,12 @@ export class AceBaseStorage extends Storage {
 
     private txStorage?: AceBaseStorage;
     private _ready = false;
+
+    /**
+     * Set when this process became the IPC master after another master left (browser tabs only):
+     * resolves once the KIT and FST have been loaded from file. Requests and allocations wait for it.
+     */
+    private promotion: Promise<void> = null;
     private file: number;
 
     nodeCache: NodeCache = new NodeCache();
@@ -85,10 +90,27 @@ export class AceBaseStorage extends Storage {
         });
 
         // Setup cluster functionality
+        this.ipc.on('promoted', () => {
+            // We became the master: the KIT and FST in memory might be outdated (and the FST was never loaded by a worker)
+            this.promotion = (async () => {
+                if (!this._ready) { await this.once('ready'); }
+                this.logger.info('This peer is now the IPC master, loading KIT and FST from file');
+                await this.KIT.load();
+                await this.FST.load();
+                // Index trees might have been changed by the previous master, reopen them before updating
+                this.indexes.list().forEach(index => index.reopen());
+            })().catch(err => {
+                this.logger.error('Error taking over IPC master role:', err);
+                this.emit('error', err);
+            }).finally(() => {
+                this.promotion = null;
+            });
+        });
         this.ipc.on('request', async message => {
             // Master functionality: handle requests from workers
 
             console.assert(this.ipc.isMaster, 'Workers should not receive requests');
+            await this.promotion;
             const request = message.data;
             const reply = (result: any) => {
                 // const reply = { type: 'result', id: message.id, ok: true, from: this.ipc.id, to: message.from, data: result };
@@ -201,6 +223,10 @@ export class AceBaseStorage extends Storage {
                 }
                 let index = KIT.keys.indexOf(key);
                 if (index < 0) {
+                    if (this.promotion) {
+                        // We just became the master and are (re)loading the KIT. Store key inline for now
+                        return -1;
+                    }
                     if (!this.ipc.isMaster) {
                         // Forward request to cluster master. Response will be too late for us, but it will be cached for future calls
                         this.ipc.sendRequest({ type: 'kit.add', key })
@@ -322,6 +348,7 @@ export class AceBaseStorage extends Storage {
             get maxScraps() { return FST.getMaxScraps(); },
 
             allocate: async (requiredRecords: number): Promise<StorageAddressRange[]> => {
+                await this.promotion;
                 if (!this.ipc.isMaster) {
                     const result = await this.ipc.sendRequest({ type: 'fst.allocate', records: requiredRecords });
                     return result.allocation;
@@ -452,6 +479,7 @@ export class AceBaseStorage extends Storage {
             },
 
             release: async (ranges: StorageAddressRange[]) => {
+                await this.promotion;
                 if (!this.ipc.isMaster) {
                     await this.ipc.sendRequest({ type: 'fst.release', ranges });
                     return;
@@ -826,28 +854,41 @@ export class AceBaseStorage extends Storage {
         };
 
         // Open or create database
-        const exists = fs.existsSync(this.fileName);
-        if (exists) {
-            // Open
-            openDatabaseFile(false);
-        }
-        else if (settings.readOnly) {
-            throw new Error(`Cannot create readonly database "${name}"`);
-        }
-        else if (!this.ipc.isMaster) {
-            // Prevent race condition - let master process create database, poll for existance
-            const poll = () => {
-                setTimeout(async () => {
-                    const exists = await pfs.exists(this.fileName);
-                    if (exists) { openDatabaseFile(); }
-                    else { poll(); }
-                }, 1000); // Wait 1s before trying again
-            };
-            poll();
+        const openOrCreate = (exists: boolean) => {
+            if (exists) {
+                // Open
+                openDatabaseFile(false);
+            }
+            else if (settings.readOnly) {
+                throw new Error(`Cannot create readonly database "${name}"`);
+            }
+            else if (!this.ipc.isMaster) {
+                // Prevent race condition - let master process create database, poll for existance
+                const poll = () => {
+                    setTimeout(async () => {
+                        const exists = await pfs.exists(this.fileName);
+                        if (exists) { openDatabaseFile(); }
+                        else { poll(); }
+                    }, 1000); // Wait 1s before trying again
+                };
+                poll();
+            }
+            else {
+                // Create new file
+                createDatabaseFile();
+            }
+        };
+        if (pfs.fs) {
+            // Node.js: check synchronously, so errors are thrown from the constructor
+            openOrCreate(pfs.fs.existsSync(this.fileName));
         }
         else {
-            // Create new file
-            createDatabaseFile();
+            // Browser fs (IndexedDB) has no synchronous api. Wait until it is known which tab is the IPC master,
+            // only the master creates the database file
+            this.ipc.waitForMaster().then(() => pfs.exists(this.fileName)).then(openOrCreate).catch(err => {
+                this.logger.error(err);
+                this.emit('error', err);
+            });
         }
 
         this.ipc.once('exit', code => {
@@ -876,7 +917,9 @@ export class AceBaseStorage extends Storage {
             // convert it to a Buffer instance or fs.write will FAIL.
             buffer = Buffer.from(buffer.buffer, buffer.byteOffset, buffer.byteLength);
         }
-        console.assert(buffer instanceof Buffer, 'buffer argument must be a Buffer or Uint8Array');
+        else if (!(buffer instanceof Buffer || buffer instanceof Uint8Array)) {
+            throw new Error('DEV ERROR: buffer argument must be a Buffer or Uint8Array');
+        }
         if (length === -1) {
             length = buffer.byteLength;
         }

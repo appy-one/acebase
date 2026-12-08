@@ -69,7 +69,7 @@ export class BinaryReader {
 
     async init() {
         const chunk = await this.read(0, this.chunkSize);
-        assert(chunk instanceof Buffer, 'read function must return a Buffer');
+        assert((chunk as any) instanceof Uint8Array, 'read function must return a Buffer or Uint8Array');
         this.data = chunk;
         this.offset = 0;
         this.index = 0;
@@ -120,7 +120,7 @@ export class BinaryReader {
     async more(chunks = 1) {
         const length = chunks * this.chunkSize;
         const nextChunk = await this.read(this.offset + this.data.length, length);
-        assert(nextChunk instanceof Buffer, 'read function must return a Buffer');
+        assert((nextChunk as any) instanceof Uint8Array, 'read function must return a Buffer or Uint8Array');
 
         // Let go of old data before current index:
         this.data = this.data.slice(this.index);

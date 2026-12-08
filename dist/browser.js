@@ -3861,7 +3861,6 @@ const detectSerializeVersion = (data) => {
 exports.detectSerializeVersion = detectSerializeVersion;
 
 },{"./v1":22,"./v2":23}],21:[function(require,module,exports){
-(function (setImmediate){(function (){
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.runAsync = exports.runSync = exports.DEFAULT_BATCH_SIZE = void 0;
@@ -3897,8 +3896,7 @@ const runAsync = async (generator) => {
 };
 exports.runAsync = runAsync;
 
-}).call(this)}).call(this,require("timers").setImmediate)
-},{"timers":69}],22:[function(require,module,exports){
+},{}],22:[function(require,module,exports){
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.deserializeAsync = exports.deserialize = exports.serializeAsync = exports.serialize = void 0;
@@ -5290,7 +5288,7 @@ class TypeMappings {
 exports.TypeMappings = TypeMappings;
 
 },{"./data-reference":8,"./data-snapshot":9,"./path-info":16,"./utils":31}],31:[function(require,module,exports){
-(function (global,Buffer){(function (){
+(function (global){(function (){
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.ObjectDifferences = exports.bytesToBigint = exports.bigintToBytes = void 0;
@@ -5772,8 +5770,8 @@ function getGlobalObject() {
     return (_a = (function () { return this; }())) !== null && _a !== void 0 ? _a : Function('return this')();
 }
 
-}).call(this)}).call(this,typeof global !== "undefined" ? global : typeof self !== "undefined" ? self : typeof window !== "undefined" ? window : {},require("buffer").Buffer)
-},{"./partial-array":15,"./path-reference":17,"./process":18,"buffer":67}],32:[function(require,module,exports){
+}).call(this)}).call(this,typeof global !== "undefined" ? global : typeof self !== "undefined" ? self : typeof window !== "undefined" ? window : {})
+},{"./partial-array":15,"./path-reference":17,"./process":18}],32:[function(require,module,exports){
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.BrowserAceBase = void 0;
@@ -5807,7 +5805,7 @@ class BrowserAceBase extends acebase_local_1.AceBase {
             throw new Error(deprecatedConstructorError);
         }
         super(name, settings);
-        this.settings.ipcEvents = settings.multipleTabs === true;
+        this.settings.ipcEvents = settings.multipleTabs !== false;
     }
     /**
      * Creates an AceBase database instance using IndexedDB as storage engine
@@ -6440,14 +6438,35 @@ Object.defineProperty(exports, "IPCSocketPeer", { enumerable: true, get: functio
 Object.defineProperty(exports, "NetIPCServer", { enumerable: true, get: function () { return not_supported_1.NotSupported; } });
 /**
  * Browser tabs IPC. Database changes and events will be synchronized automatically.
- * Locking of resources will be done by the election of a single locking master:
- * the one with the lowest id.
+ * Locking of resources is done by a single master tab (or worker). If the Web Locks API is available, the master is
+ * the context that holds the "acebase:<dbname>" lock: if it is closed (or crashes), the next context in line gets the lock
+ * and becomes the new master. Without Web Locks API, the peer with the lowest id is elected as master.
  */
 class IPCPeer extends ipc_1.AceBaseIPCPeer {
     constructor(storage) {
+        var _a;
         super(storage, acebase_core_1.ID.generate());
-        this.masterPeerId = this.id; // We don't know who the master is yet...
+        this.useWebLocks = typeof navigator !== 'undefined' && typeof ((_a = navigator.locks) === null || _a === void 0 ? void 0 : _a.request) === 'function';
+        /** Term of the current master */
+        this.masterTerm = 0;
+        this.masterIsKnown = false;
+        /** Set once the exit event was emitted: the storage is closing, messages are ignored from then on */
+        this.exited = false;
         this.ipcType = 'browser.bcc';
+        if (this.useWebLocks) {
+            // Master is determined by the Web Lock: another tab takes over when the master exits
+            this.masterCanBeReplaced = true;
+            // Wait until we know who the master is
+            let resolveMasterKnown;
+            this.masterKnown = new Promise(resolve => resolveMasterKnown = resolve);
+            this.once('master-known', () => resolveMasterKnown());
+        }
+        else {
+            this.masterPeerId = this.id; // We don't know who the master is yet...
+        }
+        // Registered before the storage's exit handler (that closes the database), so we stop handling requests first.
+        // Pending requests of other peers are then retried with the next master
+        this.once('exit', () => { this.exited = true; });
         // Setup process exit handler
         // Monitor onbeforeunload event to say goodbye when the window is closed
         addEventListener('beforeunload', () => {
@@ -6510,6 +6529,10 @@ class IPCPeer extends ipc_1.AceBaseIPCPeer {
             // No localStorage either, this is probably an old browser running in a webworker
             this.logger.warn(`[BroadcastChannel] not supported`);
             this.sendMessage = () => { };
+            // We can't communicate with other contexts, so we're on our own
+            this.useWebLocks = false;
+            this.masterPeerId = this.id;
+            this.emitOnce('master-known');
             return;
         }
         // Monitor incoming messages
@@ -6519,7 +6542,27 @@ class IPCPeer extends ipc_1.AceBaseIPCPeer {
                 // Message is for somebody else. Ignore
                 return;
             }
+            if (this.exited && this.masterCanBeReplaced) {
+                return;
+            }
             this.logger.trace(`[BroadcastChannel] received: `, message);
+            if (this.useWebLocks) {
+                if (message.type === 'master') {
+                    const { term } = message.data;
+                    if (this.isMaster || term <= this.masterTerm) {
+                        // We hold the master lock, or this is a delayed announcement of a previous master
+                        return;
+                    }
+                    this.setMaster(message.from, term);
+                    return;
+                }
+                await this.handleMessage(message);
+                if (message.type === 'hello' && message.to !== this.id && this.isMaster) {
+                    // Let the new peer know we are the master
+                    this.announceMaster(message.from);
+                }
+                return;
+            }
             if (message.type === 'hello' && message.from < this.masterPeerId) {
                 // This peer was created before other peer we thought was the master
                 this.masterPeerId = message.from;
@@ -6530,32 +6573,11 @@ class IPCPeer extends ipc_1.AceBaseIPCPeer {
                 this.logger.info(`[BroadcastChannel] Master tab ${this.masterPeerId} is leaving`);
                 // Elect new master
                 const allPeerIds = this.peers.map(peer => peer.id).concat(this.id).filter(id => id !== this.masterPeerId); // All peers, including us, excluding the leaving master peer
-                this.masterPeerId = allPeerIds.sort()[0];
-                this.logger.info(`[BroadcastChannel] ${this.masterPeerId === this.id ? 'We are' : `tab ${this.masterPeerId} is`} the new master. Requesting ${this._locks.length} locks (${this._locks.filter(r => !r.granted).length} pending)`);
-                // Let the new master take over any locks and lock requests.
-                const requests = this._locks.splice(0); // Copy and clear current lock requests before granted locks are requested again.
-                // Request previously granted locks again
-                await Promise.all(requests.filter(req => req.granted).map(async (req) => {
-                    // Prevent race conditions: if the existing lock is released or moved to parent before it was
-                    // moved to the new master peer, we'll resolve their promises after releasing/moving the new lock
-                    let released, movedToParent;
-                    req.lock.release = () => { return new Promise(resolve => released = resolve); };
-                    req.lock.moveToParent = () => { return new Promise(resolve => movedToParent = resolve); };
-                    // Request lock again:
-                    const lock = await this.lock({ path: req.lock.path, write: req.lock.forWriting, tid: req.lock.tid, comment: req.lock.comment });
-                    if (movedToParent) {
-                        const newLock = await lock.moveToParent();
-                        movedToParent(newLock);
-                    }
-                    if (released) {
-                        await lock.release();
-                        released();
-                    }
-                }));
-                // Now request pending locks again
-                await Promise.all(requests.filter(req => !req.granted).map(async (req) => {
-                    await this.lock(req.request);
-                }));
+                const newMasterId = allPeerIds.sort()[0];
+                this.logger.info(`[BroadcastChannel] ${newMasterId === this.id ? 'We are' : `tab ${newMasterId} is`} the new master.`);
+                await this.handleMessage(message); // Remove the leaving peer first
+                await this.changeMaster(newMasterId);
+                return;
             }
             return this.handleMessage(message);
         });
@@ -6566,6 +6588,44 @@ class IPCPeer extends ipc_1.AceBaseIPCPeer {
         // Send hello to other peers
         const helloMsg = { type: 'hello', from: this.id, data: undefined };
         this.sendMessage(helloMsg);
+        if (this.useWebLocks) {
+            // Request the master lock. It is granted right away if there is no master, otherwise once the current master
+            // (and other contexts queued before us) closed. It's held until we exit, or the context is closed.
+            navigator.locks.request(`acebase:${storage.name}`, () => {
+                const held = new Promise(resolve => this.releaseMasterLock = resolve);
+                if (this._exiting) {
+                    this.releaseMasterLock();
+                    return held;
+                }
+                const term = Math.max(Date.now(), this.masterTerm + 1);
+                this.setMaster(this.id, term);
+                this.announceMaster();
+                return held;
+            }).catch(err => {
+                this.logger.error('Could not request IPC master lock:', err);
+            });
+        }
+    }
+    setMaster(peerId, term) {
+        this.masterTerm = term;
+        this.changeMaster(peerId).catch(err => {
+            this.logger.error('Error changing IPC master:', err);
+        });
+        if (!this.masterIsKnown) {
+            // Only once: emitOnce throws if called again. (In the master lock callback, that would release the lock right away)
+            this.masterIsKnown = true;
+            this.emitOnce('master-known');
+        }
+    }
+    announceMaster(to) {
+        const message = { type: 'master', from: this.id, to, data: { term: this.masterTerm } };
+        this.sendMessage(message);
+    }
+    async exit(code = 0) {
+        var _a;
+        await super.exit(code);
+        // Let the next context in line become the master
+        (_a = this.releaseMasterLock) === null || _a === void 0 ? void 0 : _a.call(this);
     }
     sendMessage(message) {
         this.logger.trace(`[BroadcastChannel] sending: `, message);
@@ -6577,7 +6637,7 @@ exports.IPCPeer = IPCPeer;
 },{"../not-supported":47,"./ipc":40,"acebase-core":12}],40:[function(require,module,exports){
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.AceBaseIPCPeer = exports.AceBaseIPCPeerExitingError = void 0;
+exports.AceBaseIPCPeer = exports.MasterChangedError = exports.AceBaseIPCPeerExitingError = void 0;
 const acebase_core_1 = require("acebase-core");
 const node_lock_1 = require("../node-lock");
 class AceBaseIPCPeerExitingError extends Error {
@@ -6585,11 +6645,27 @@ class AceBaseIPCPeerExitingError extends Error {
 }
 exports.AceBaseIPCPeerExitingError = AceBaseIPCPeerExitingError;
 /**
+ * Pending requests to the IPC master are rejected with this error if the master changed before it replied.
+ * The requesting code then retries the request with the new master.
+ */
+class MasterChangedError extends Error {
+    constructor() { super('IPC master changed'); }
+}
+exports.MasterChangedError = MasterChangedError;
+/** Max time a new master waits for other peers to re-acquire their locks before granting new locks */
+const MASTER_RECOVERY_TIMEOUT = 2000;
+/**
  * Base class for Inter Process Communication, enables vertical scaling: using more CPU's on the same machine to share workload.
  * These processes will have to communicate with eachother because they are reading and writing to the same database file
  */
 class AceBaseIPCPeer extends acebase_core_1.SimpleEventEmitter {
     get isMaster() { return this.masterPeerId === this.id; }
+    /**
+     * Waits until it is known which peer is the master
+     */
+    waitForMaster() {
+        return this.masterKnown;
+    }
     constructor(storage, id, dbname = storage.name) {
         super();
         this.storage = storage;
@@ -6599,6 +6675,18 @@ class AceBaseIPCPeer extends acebase_core_1.SimpleEventEmitter {
         this.ourSubscriptions = [];
         this.remoteSubscriptions = [];
         this.peers = [];
+        /**
+         * Whether another peer takes over the master role when the master exits (browser tabs). If so, an exiting master
+         * does not deny lock requests for new transactions, but leaves them unanswered: they are retried with the new master.
+         */
+        this.masterCanBeReplaced = false;
+        /** Resolves once it is known which peer is the master. IPC implementations that need to determine this first can replace it */
+        this.masterKnown = Promise.resolve();
+        /**
+         * Set while a new master waits for other peers to re-acquire the locks they got from the previous master.
+         * New locks are not granted until all known peers acknowledged the new master, or the recovery timed out.
+         */
+        this.recovery = null;
         this._exiting = false;
         this._locks = [];
         this._requests = new Map();
@@ -6705,6 +6793,7 @@ class AceBaseIPCPeer extends acebase_core_1.SimpleEventEmitter {
             return;
         }
         this.peers.splice(this.peers.indexOf(peer), 1);
+        this.acknowledgeMaster(id); // A leaving peer won't re-acquire locks
         // Remove their subscriptions
         const subscriptions = this.remoteSubscriptions.filter(sub => sub.for === id);
         subscriptions.forEach(sub => {
@@ -6757,6 +6846,7 @@ class AceBaseIPCPeer extends acebase_core_1.SimpleEventEmitter {
         switch (message.type) {
             case 'hello': return this.addPeer(message.from, message.to !== this.id);
             case 'bye': return this.removePeer(message.from, true);
+            case 'master-ack': return this.acknowledgeMaster(message.from);
             case 'subscribe': return this.addRemoteSubscription(message.from, message.data);
             case 'unsubscribe': return this.cancelRemoteSubscription(message.from, message.data);
             case 'event': {
@@ -6780,6 +6870,10 @@ class AceBaseIPCPeer extends acebase_core_1.SimpleEventEmitter {
                     throw new Error(`Workers are not supposed to receive lock requests!`);
                 }
                 const request = message;
+                if (this._exiting && this.masterCanBeReplaced && !this._locks.some(l => l.tid === request.data.tid && l.granted)) {
+                    // Don't grant new transaction locks while exiting, the requester will retry with the next master
+                    return;
+                }
                 const result = { type: 'lock-result', id: request.id, from: this.id, to: request.from, ok: true, data: undefined };
                 try {
                     const lock = await this.lock(request.data);
@@ -6923,41 +7017,20 @@ class AceBaseIPCPeer extends acebase_core_1.SimpleEventEmitter {
                 throw new AceBaseIPCPeerExitingError('new transaction lock denied because the IPC peer is exiting');
             }
         }
-        const removeLock = (lockDetails) => {
-            this._locks.splice(this._locks.indexOf(lockDetails), 1);
-            if (this._locks.length === 0) {
-                // this.logger.debug(`No more locks in worker ${this.id}`);
-                this.emit('locks-cleared');
-            }
-        };
+        const removeLock = (lockInfo) => this.removeLockInfo(lockInfo);
+        await this.masterKnown;
         if (this.isMaster) {
             // Master
+            if (this.recovery && !details.reacquire) {
+                // Locks granted by the previous master must be re-acquired first
+                await this.recovery.done;
+            }
             const lockInfo = { tid: details.tid, granted: false, request: details, lock: null };
             this._locks.push(lockInfo);
             const lock = await this._nodeLocker.lock(details.path, details.tid, details.write, details.comment);
             lockInfo.tid = lock.tid;
             lockInfo.granted = true;
-            const createIPCLock = (lock) => {
-                return {
-                    get id() { return lock.id; },
-                    get tid() { return lock.tid; },
-                    get path() { return lock.path; },
-                    get forWriting() { return lock.forWriting; },
-                    get expires() { return lock.expires; },
-                    get comment() { return lock.comment; },
-                    get state() { return lock.state; },
-                    release: async () => {
-                        await lock.release();
-                        removeLock(lockInfo);
-                    },
-                    moveToParent: async () => {
-                        const parentLock = await lock.moveToParent();
-                        lockInfo.lock = createIPCLock(parentLock);
-                        return lockInfo.lock;
-                    },
-                };
-            };
-            lockInfo.lock = createIPCLock(lock);
+            lockInfo.lock = this.createMasterLock(lockInfo, lock, removeLock);
             return lockInfo.lock;
         }
         else {
@@ -6967,7 +7040,7 @@ class AceBaseIPCPeer extends acebase_core_1.SimpleEventEmitter {
             const createIPCLock = (result) => {
                 lockInfo.granted = true;
                 lockInfo.tid = result.tid;
-                lockInfo.lock = {
+                const lock = lockInfo.lock = {
                     id: result.id,
                     tid: result.tid,
                     path: result.path,
@@ -6976,30 +7049,54 @@ class AceBaseIPCPeer extends acebase_core_1.SimpleEventEmitter {
                     expires: result.expires,
                     comment: result.comment,
                     release: async () => {
-                        const req = { type: 'unlock-request', id: acebase_core_1.ID.generate(), from: this.id, to: this.masterPeerId, data: { id: lockInfo.lock.id } };
-                        await this.request(req);
-                        lockInfo.lock.state = node_lock_1.LOCK_STATE.DONE;
-                        // this.logger.trace(`Worker ${this.id} released lock ${lockInfo.lock.id} (tid ${lockInfo.lock.tid}, ${lockInfo.lock.comment}, "/${lockInfo.lock.path}", ${lockInfo.lock.forWriting ? 'write' : 'read'})`);
+                        // eslint-disable-next-line no-constant-condition
+                        while (true) {
+                            if (lockInfo.lock !== lock) {
+                                // We became the master, the lock was converted to a master lock
+                                return lockInfo.lock.release();
+                            }
+                            const req = { type: 'unlock-request', id: acebase_core_1.ID.generate(), from: this.id, to: this.masterPeerId, data: { id: lock.id } };
+                            try {
+                                await this.request(req);
+                                break;
+                            }
+                            catch (err) {
+                                // If the master changed, the lock was re-acquired from the new master: try again
+                                if (!(err instanceof MasterChangedError)) {
+                                    throw err;
+                                }
+                            }
+                        }
+                        lock.state = node_lock_1.LOCK_STATE.DONE;
                         removeLock(lockInfo);
                     },
                     moveToParent: async () => {
-                        const req = { type: 'move-lock-request', id: acebase_core_1.ID.generate(), from: this.id, to: this.masterPeerId, data: { id: lockInfo.lock.id, move_to: 'parent' } };
                         let result;
-                        try {
-                            result = await this.request(req);
+                        // eslint-disable-next-line no-constant-condition
+                        while (true) {
+                            if (lockInfo.lock !== lock) {
+                                // We became the master, the lock was converted to a master lock
+                                return lockInfo.lock.moveToParent();
+                            }
+                            const req = { type: 'move-lock-request', id: acebase_core_1.ID.generate(), from: this.id, to: this.masterPeerId, data: { id: lock.id, move_to: 'parent' } };
+                            try {
+                                result = await this.request(req);
+                                break;
+                            }
+                            catch (err) {
+                                if (err instanceof MasterChangedError) {
+                                    continue;
+                                }
+                                // We didn't get new lock?!
+                                lock.state = node_lock_1.LOCK_STATE.DONE;
+                                removeLock(lockInfo);
+                                throw err;
+                            }
                         }
-                        catch (err) {
-                            // We didn't get new lock?!
-                            lockInfo.lock.state = node_lock_1.LOCK_STATE.DONE;
-                            removeLock(lockInfo);
-                            throw err;
-                        }
-                        lockInfo.lock = createIPCLock(result);
-                        return lockInfo.lock;
+                        return createIPCLock(result);
                     },
                 };
-                // this.logger.debug(`Worker ${this.id} received lock ${lock.id} (tid ${lock.tid}, ${lock.comment}, "/${lock.path}", ${lock.forWriting ? 'write' : 'read'})`);
-                return lockInfo.lock;
+                return lock;
             };
             const req = { type: 'lock-request', id: acebase_core_1.ID.generate(), from: this.id, to: this.masterPeerId, data: details };
             let result, err;
@@ -7012,9 +7109,125 @@ class AceBaseIPCPeer extends acebase_core_1.SimpleEventEmitter {
             }
             if (err) {
                 removeLock(lockInfo);
+                if (err instanceof MasterChangedError) {
+                    // Request again from the new master (which might be us)
+                    return this.lock(details);
+                }
                 throw err;
             }
             return createIPCLock(result);
+        }
+    }
+    createMasterLock(lockInfo, lock, removeLock) {
+        return {
+            get id() { return lock.id; },
+            get tid() { return lock.tid; },
+            get path() { return lock.path; },
+            get forWriting() { return lock.forWriting; },
+            get expires() { return lock.expires; },
+            get comment() { return lock.comment; },
+            get state() { return lock.state; },
+            release: async () => {
+                await lock.release();
+                removeLock(lockInfo);
+            },
+            moveToParent: async () => {
+                const parentLock = await lock.moveToParent();
+                lockInfo.lock = this.createMasterLock(lockInfo, parentLock, removeLock);
+                return lockInfo.lock;
+            },
+        };
+    }
+    removeLockInfo(lockInfo) {
+        const index = this._locks.indexOf(lockInfo);
+        index >= 0 && this._locks.splice(index, 1);
+        if (this._locks.length === 0) {
+            this.emit('locks-cleared');
+        }
+    }
+    /**
+     * To be called by IPC implementations when another peer became the master, or this peer became the master
+     * (eg because the previous master's browser tab was closed). Locks granted by the previous master are
+     * re-acquired from the new master, pending requests to the previous master are retried with the new master.
+     * If this peer became the master, it emits a "promoted" event, and it will wait for the other known peers
+     * to re-acquire their locks before granting new locks.
+     * @param masterPeerId id of the new master
+     */
+    async changeMaster(masterPeerId) {
+        const previous = this.masterPeerId;
+        if (previous === masterPeerId) {
+            return;
+        }
+        this.masterPeerId = masterPeerId;
+        if (typeof previous === 'undefined') {
+            // Master was not known yet, nothing to hand over
+            return;
+        }
+        this.logger.info(`IPC master changed from ${previous} to ${masterPeerId}${this.isMaster ? ' (this peer)' : ''}`);
+        if (this.masterCanBeReplaced) {
+            // The previous master gave up its role because it exited or was closed
+            this.removePeer(previous, true);
+        }
+        if (this.isMaster) {
+            const peers = new Set(this.peers.map(peer => peer.id));
+            if (peers.size > 0) {
+                let finish;
+                const done = new Promise(resolve => finish = resolve);
+                const timeout = setTimeout(() => {
+                    var _a, _b, _c;
+                    this.logger.warn(`Not all IPC peers acknowledged the new master in time: ${[...(_b = (_a = this.recovery) === null || _a === void 0 ? void 0 : _a.peers) !== null && _b !== void 0 ? _b : []].join(', ')}`);
+                    (_c = this.recovery) === null || _c === void 0 ? void 0 : _c.finish();
+                }, MASTER_RECOVERY_TIMEOUT);
+                this.recovery = {
+                    peers,
+                    done,
+                    finish: () => {
+                        clearTimeout(timeout);
+                        this.recovery = null;
+                        finish();
+                    },
+                };
+            }
+            this.emit('promoted');
+        }
+        // Re-acquire locks granted by the previous master
+        const granted = this._locks.filter(lockInfo => lockInfo.granted && lockInfo.lock);
+        await Promise.all(granted.map(async (lockInfo) => {
+            const { path, tid, forWriting, comment } = lockInfo.lock;
+            try {
+                if (this.isMaster) {
+                    const lock = await this._nodeLocker.lock(path, tid, forWriting, comment);
+                    lockInfo.lock = this.createMasterLock(lockInfo, lock, lockInfo => this.removeLockInfo(lockInfo));
+                }
+                else {
+                    const req = { type: 'lock-request', id: acebase_core_1.ID.generate(), from: this.id, to: this.masterPeerId, data: { path, write: forWriting, tid, comment, reacquire: true } };
+                    const result = await this.request(req);
+                    lockInfo.lock.id = result.id;
+                    lockInfo.lock.expires = result.expires;
+                }
+            }
+            catch (err) {
+                this.logger.error(`Could not re-acquire lock on "/${path}" from new IPC master:`, err);
+            }
+        }));
+        // Pending requests were sent to the previous master: let them fail, the requesting code retries them
+        for (const { request, reject } of [...this._requests.values()]) {
+            if (request.to === previous) {
+                reject(new MasterChangedError());
+            }
+        }
+        if (!this.isMaster) {
+            // Let the new master know we're done re-acquiring locks
+            this.sendMessage({ type: 'master-ack', from: this.id, to: masterPeerId });
+        }
+    }
+    acknowledgeMaster(peerId) {
+        if (!this.recovery) {
+            return;
+        }
+        this.recovery.peers.delete(peerId);
+        if (this.recovery.peers.size === 0) {
+            this.recovery.finish();
         }
     }
     async request(req) {
@@ -7060,15 +7273,36 @@ class AceBaseIPCPeer extends acebase_core_1.SimpleEventEmitter {
      * @param request
      * @returns
      */
-    sendRequest(request) {
+    async sendRequest(request) {
+        await this.masterKnown;
         const req = { type: 'request', from: this.id, to: this.masterPeerId, id: acebase_core_1.ID.generate(), data: request };
-        return this.request(req)
-            .catch(err => {
+        try {
+            if (this.isMaster) {
+                // This peer became the master after the request was made: handle it ourselves
+                let resolve, reject;
+                const promise = new Promise((rs, rj) => { resolve = rs; reject = rj; });
+                this._requests.set(req.id, { resolve, reject, request: req });
+                promise.finally(() => this._requests.delete(req.id)).catch(() => { });
+                this.emit('request', req);
+                return await promise;
+            }
+            return await this.request(req);
+        }
+        catch (err) {
+            if (err instanceof MasterChangedError) {
+                return this.sendRequest(request);
+            }
             this.logger.error(err);
             throw err;
-        });
+        }
     }
     replyRequest(requestMessage, result) {
+        var _a;
+        if (requestMessage.from === this.id) {
+            // Request was sent by ourselves (see sendRequest)
+            (_a = this._requests.get(requestMessage.id)) === null || _a === void 0 ? void 0 : _a.resolve(result);
+            return;
+        }
         const reply = { type: 'result', id: requestMessage.id, ok: true, from: this.id, to: requestMessage.from, data: result };
         this.sendMessage(reply);
     }
@@ -7615,6 +7849,10 @@ exports.NotSupported = NotSupported;
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.pfs = void 0;
+/**
+ * File system for the legacy browser build (browser.js): there is none, so binary storage and indexes are not available.
+ * Other browser builds (browser.binary.js, bundlers) use the IndexedDB based file system in ./indexeddb.ts instead.
+ */
 class pfs {
     static get hasFileSystem() { return false; }
     static get fs() { return null; }
@@ -8421,21 +8659,23 @@ exports.executeQuery = executeQuery;
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.AceBaseStorage = exports.AceBaseStorageSettings = void 0;
-const not_supported_1 = require("../../not-supported");
+const notIncluded = () => new Error('AceBase binary storage is not included in the legacy browser build (browser.js), use browser.binary.js (or browser.binary.min.js) instead');
 /**
- * Not supported in browser context
+ * Not included in the legacy browser build (browser.js), use the browser.binary.js build
  */
-class AceBaseStorageSettings extends not_supported_1.NotSupported {
+class AceBaseStorageSettings {
+    constructor() { throw notIncluded(); }
 }
 exports.AceBaseStorageSettings = AceBaseStorageSettings;
 /**
- * Not supported in browser context
+ * Not included in the legacy browser build (browser.js), use the browser.binary.js build
  */
-class AceBaseStorage extends not_supported_1.NotSupported {
+class AceBaseStorage {
+    constructor() { throw notIncluded(); }
 }
 exports.AceBaseStorage = AceBaseStorage;
 
-},{"../../not-supported":47}],51:[function(require,module,exports){
+},{}],51:[function(require,module,exports){
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.createIndex = void 0;
@@ -8449,7 +8689,7 @@ const promise_fs_1 = require("../promise-fs");
 */
 async function createIndex(context, path, key, options) {
     if (!context.storage.indexes.supported) {
-        throw new Error('Indexes are not supported in current environment because it requires Node.js fs');
+        throw new Error('Indexes are not supported by this storage or in the current environment: they need the Node.js fs or IndexedDB');
     }
     // path = path.replace(/\/\*$/, ""); // Remove optional trailing "/*"
     const { ipc, logger, indexes, storage } = context;
@@ -8716,6 +8956,12 @@ class CustomStorageSettings extends index_1.StorageSettings {
          * @default true
          */
         this.locking = true;
+        /**
+         * Whether indexes can be used. AceBase stores indexes in files (in the browser: in IndexedDB),
+         * set to false if your storage must not depend on those.
+         * @default true
+         */
+        this.indexes = true;
         if (typeof settings !== 'object') {
             throw new Error('settings missing');
         }
@@ -8728,6 +8974,7 @@ class CustomStorageSettings extends index_1.StorageSettings {
         this.name = settings.name;
         // this.info = `${this.name || 'CustomStorage'} realtime database`;
         this.locking = settings.locking !== false;
+        this.indexes = settings.indexes !== false;
         if (this.locking) {
             this.lockTimeout = typeof settings.lockTimeout === 'number' ? settings.lockTimeout : 120;
         }
@@ -8791,6 +9038,9 @@ class CustomStorage extends index_1.Storage {
     constructor(dbname, settings, env) {
         super(dbname, settings, env);
         this._customImplementation = settings;
+        if (settings.indexes === false) {
+            Object.defineProperty(this.indexes, 'supported', { get: () => false });
+        }
         this._init();
     }
     async _init() {
@@ -9883,9 +10133,9 @@ class IndexedDBStorageSettings extends __1.StorageSettings {
         super(settings);
         /**
          * Whether to enable cross-tab synchronization
-         * @default false
+         * @default true
          */
-        this.multipleTabs = false;
+        this.multipleTabs = true;
         /**
          * How many seconds to keep node info in memory, to speed up IndexedDB performance.
          * @default 60
@@ -10164,6 +10414,9 @@ function createLocalStorageInstance(dbname, init = {}) {
         locking: true,
         removeVoidProperties: settings.removeVoidProperties,
         maxInlineValueSize: settings.maxInlineValueSize,
+        // In the browser, indexes would be stored in IndexedDB: LocalStorage must work without it.
+        // With a provider (eg node-localstorage in Node.js), indexes are stored in files
+        indexes: !!settings.provider,
         async ready() {
             // LocalStorage is always ready
         },
@@ -10199,9 +10452,9 @@ class LocalStorageSettings extends __1.StorageSettings {
         this.temp = false;
         /**
          * Whether to enable cross-tab synchronization
-         * @default false
+         * @default true
          */
-        this.multipleTabs = false;
+        this.multipleTabs = true;
         if (typeof settings.temp === 'boolean') {
             this.temp = settings.temp;
         }
@@ -12579,270 +12832,5 @@ exports.Storage = Storage;
 
 },{"../assert.js":35,"../data-index/index.js":38,"../ipc/index.js":39,"../like-pattern.js":41,"../node-errors.js":43,"../node-info.js":44,"../node-value-types.js":46,"../promise-fs/index.js":48,"./errors.js":60,"./indexes.js":62,"acebase-core":12}],67:[function(require,module,exports){
 
-},{}],68:[function(require,module,exports){
-// shim for using process in browser
-var process = module.exports = {};
-
-// cached from whatever global is present so that test runners that stub it
-// don't break things.  But we need to wrap it in a try catch in case it is
-// wrapped in strict mode code which doesn't define any globals.  It's inside a
-// function because try/catches deoptimize in certain engines.
-
-var cachedSetTimeout;
-var cachedClearTimeout;
-
-function defaultSetTimout() {
-    throw new Error('setTimeout has not been defined');
-}
-function defaultClearTimeout () {
-    throw new Error('clearTimeout has not been defined');
-}
-(function () {
-    try {
-        if (typeof setTimeout === 'function') {
-            cachedSetTimeout = setTimeout;
-        } else {
-            cachedSetTimeout = defaultSetTimout;
-        }
-    } catch (e) {
-        cachedSetTimeout = defaultSetTimout;
-    }
-    try {
-        if (typeof clearTimeout === 'function') {
-            cachedClearTimeout = clearTimeout;
-        } else {
-            cachedClearTimeout = defaultClearTimeout;
-        }
-    } catch (e) {
-        cachedClearTimeout = defaultClearTimeout;
-    }
-} ())
-function runTimeout(fun) {
-    if (cachedSetTimeout === setTimeout) {
-        //normal enviroments in sane situations
-        return setTimeout(fun, 0);
-    }
-    // if setTimeout wasn't available but was latter defined
-    if ((cachedSetTimeout === defaultSetTimout || !cachedSetTimeout) && setTimeout) {
-        cachedSetTimeout = setTimeout;
-        return setTimeout(fun, 0);
-    }
-    try {
-        // when when somebody has screwed with setTimeout but no I.E. maddness
-        return cachedSetTimeout(fun, 0);
-    } catch(e){
-        try {
-            // When we are in I.E. but the script has been evaled so I.E. doesn't trust the global object when called normally
-            return cachedSetTimeout.call(null, fun, 0);
-        } catch(e){
-            // same as above but when it's a version of I.E. that must have the global object for 'this', hopfully our context correct otherwise it will throw a global error
-            return cachedSetTimeout.call(this, fun, 0);
-        }
-    }
-
-
-}
-function runClearTimeout(marker) {
-    if (cachedClearTimeout === clearTimeout) {
-        //normal enviroments in sane situations
-        return clearTimeout(marker);
-    }
-    // if clearTimeout wasn't available but was latter defined
-    if ((cachedClearTimeout === defaultClearTimeout || !cachedClearTimeout) && clearTimeout) {
-        cachedClearTimeout = clearTimeout;
-        return clearTimeout(marker);
-    }
-    try {
-        // when when somebody has screwed with setTimeout but no I.E. maddness
-        return cachedClearTimeout(marker);
-    } catch (e){
-        try {
-            // When we are in I.E. but the script has been evaled so I.E. doesn't  trust the global object when called normally
-            return cachedClearTimeout.call(null, marker);
-        } catch (e){
-            // same as above but when it's a version of I.E. that must have the global object for 'this', hopfully our context correct otherwise it will throw a global error.
-            // Some versions of I.E. have different rules for clearTimeout vs setTimeout
-            return cachedClearTimeout.call(this, marker);
-        }
-    }
-
-
-
-}
-var queue = [];
-var draining = false;
-var currentQueue;
-var queueIndex = -1;
-
-function cleanUpNextTick() {
-    if (!draining || !currentQueue) {
-        return;
-    }
-    draining = false;
-    if (currentQueue.length) {
-        queue = currentQueue.concat(queue);
-    } else {
-        queueIndex = -1;
-    }
-    if (queue.length) {
-        drainQueue();
-    }
-}
-
-function drainQueue() {
-    if (draining) {
-        return;
-    }
-    var timeout = runTimeout(cleanUpNextTick);
-    draining = true;
-
-    var len = queue.length;
-    while(len) {
-        currentQueue = queue;
-        queue = [];
-        while (++queueIndex < len) {
-            if (currentQueue) {
-                currentQueue[queueIndex].run();
-            }
-        }
-        queueIndex = -1;
-        len = queue.length;
-    }
-    currentQueue = null;
-    draining = false;
-    runClearTimeout(timeout);
-}
-
-process.nextTick = function (fun) {
-    var args = new Array(arguments.length - 1);
-    if (arguments.length > 1) {
-        for (var i = 1; i < arguments.length; i++) {
-            args[i - 1] = arguments[i];
-        }
-    }
-    queue.push(new Item(fun, args));
-    if (queue.length === 1 && !draining) {
-        runTimeout(drainQueue);
-    }
-};
-
-// v8 likes predictible objects
-function Item(fun, array) {
-    this.fun = fun;
-    this.array = array;
-}
-Item.prototype.run = function () {
-    this.fun.apply(null, this.array);
-};
-process.title = 'browser';
-process.browser = true;
-process.env = {};
-process.argv = [];
-process.version = ''; // empty string to avoid regexp issues
-process.versions = {};
-
-function noop() {}
-
-process.on = noop;
-process.addListener = noop;
-process.once = noop;
-process.off = noop;
-process.removeListener = noop;
-process.removeAllListeners = noop;
-process.emit = noop;
-process.prependListener = noop;
-process.prependOnceListener = noop;
-
-process.listeners = function (name) { return [] }
-
-process.binding = function (name) {
-    throw new Error('process.binding is not supported');
-};
-
-process.cwd = function () { return '/' };
-process.chdir = function (dir) {
-    throw new Error('process.chdir is not supported');
-};
-process.umask = function() { return 0; };
-
-},{}],69:[function(require,module,exports){
-(function (setImmediate,clearImmediate){(function (){
-var nextTick = require('process/browser.js').nextTick;
-var apply = Function.prototype.apply;
-var slice = Array.prototype.slice;
-var immediateIds = {};
-var nextImmediateId = 0;
-
-// DOM APIs, for completeness
-
-exports.setTimeout = function() {
-  return new Timeout(apply.call(setTimeout, window, arguments), clearTimeout);
-};
-exports.setInterval = function() {
-  return new Timeout(apply.call(setInterval, window, arguments), clearInterval);
-};
-exports.clearTimeout =
-exports.clearInterval = function(timeout) { timeout.close(); };
-
-function Timeout(id, clearFn) {
-  this._id = id;
-  this._clearFn = clearFn;
-}
-Timeout.prototype.unref = Timeout.prototype.ref = function() {};
-Timeout.prototype.close = function() {
-  this._clearFn.call(window, this._id);
-};
-
-// Does not start the time, just sets up the members needed.
-exports.enroll = function(item, msecs) {
-  clearTimeout(item._idleTimeoutId);
-  item._idleTimeout = msecs;
-};
-
-exports.unenroll = function(item) {
-  clearTimeout(item._idleTimeoutId);
-  item._idleTimeout = -1;
-};
-
-exports._unrefActive = exports.active = function(item) {
-  clearTimeout(item._idleTimeoutId);
-
-  var msecs = item._idleTimeout;
-  if (msecs >= 0) {
-    item._idleTimeoutId = setTimeout(function onTimeout() {
-      if (item._onTimeout)
-        item._onTimeout();
-    }, msecs);
-  }
-};
-
-// That's not how node.js implements it but the exposed api is the same.
-exports.setImmediate = typeof setImmediate === "function" ? setImmediate : function(fn) {
-  var id = nextImmediateId++;
-  var args = arguments.length < 2 ? false : slice.call(arguments, 1);
-
-  immediateIds[id] = true;
-
-  nextTick(function onNextTick() {
-    if (immediateIds[id]) {
-      // fn.call() is faster so we optimize for the common use-case
-      // @see http://jsperf.com/call-apply-segu
-      if (args) {
-        fn.apply(null, args);
-      } else {
-        fn.call(null);
-      }
-      // Prevent ids from leaking
-      exports.clearImmediate(id);
-    }
-  });
-
-  return id;
-};
-
-exports.clearImmediate = typeof clearImmediate === "function" ? clearImmediate : function(id) {
-  delete immediateIds[id];
-};
-}).call(this)}).call(this,require("timers").setImmediate,require("timers").clearImmediate)
-},{"process/browser.js":68,"timers":69}]},{},[37])(37)
+},{}]},{},[37])(37)
 });

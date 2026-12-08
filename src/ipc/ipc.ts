@@ -6,6 +6,17 @@ export class AceBaseIPCPeerExitingError extends Error {
     constructor(message: string) { super(`Exiting: ${message}`); }
 }
 
+/**
+ * Pending requests to the IPC master are rejected with this error if the master changed before it replied.
+ * The requesting code then retries the request with the new master.
+ */
+export class MasterChangedError extends Error {
+    constructor() { super('IPC master changed'); }
+}
+
+/** Max time a new master waits for other peers to re-acquire their locks before granting new locks */
+const MASTER_RECOVERY_TIMEOUT = 2000;
+
 type InternalLockInfo = { tid: string, granted: boolean, request: ILockRequestData, lock?: IAceBaseIPCLock };
 
 /**
@@ -22,6 +33,28 @@ export abstract class AceBaseIPCPeer extends SimpleEventEmitter {
     protected peers: Array<{ id: string, lastSeen: number }> = [];
 
     private _nodeLocker: NodeLocker;
+
+    /**
+     * Whether another peer takes over the master role when the master exits (browser tabs). If so, an exiting master
+     * does not deny lock requests for new transactions, but leaves them unanswered: they are retried with the new master.
+     */
+    protected masterCanBeReplaced = false;
+
+    /** Resolves once it is known which peer is the master. IPC implementations that need to determine this first can replace it */
+    protected masterKnown = Promise.resolve();
+
+    /**
+     * Set while a new master waits for other peers to re-acquire the locks they got from the previous master.
+     * New locks are not granted until all known peers acknowledged the new master, or the recovery timed out.
+     */
+    private recovery: { peers: Set<string>, done: Promise<void>, finish: () => void } | null = null;
+
+    /**
+     * Waits until it is known which peer is the master
+     */
+    public waitForMaster() {
+        return this.masterKnown;
+    }
 
     public logger: LoggerPlugin;
 
@@ -146,6 +179,7 @@ export abstract class AceBaseIPCPeer extends SimpleEventEmitter {
             return;
         }
         this.peers.splice(this.peers.indexOf(peer), 1);
+        this.acknowledgeMaster(id); // A leaving peer won't re-acquire locks
 
         // Remove their subscriptions
         const subscriptions = this.remoteSubscriptions.filter(sub => sub.for === id);
@@ -203,6 +237,7 @@ export abstract class AceBaseIPCPeer extends SimpleEventEmitter {
         switch (message.type) {
             case 'hello': return this.addPeer(message.from, message.to !== this.id);
             case 'bye': return this.removePeer(message.from, true);
+            case 'master-ack': return this.acknowledgeMaster(message.from);
             case 'subscribe': return this.addRemoteSubscription(message.from, message.data);
             case 'unsubscribe': return this.cancelRemoteSubscription(message.from, message.data);
             case 'event': {
@@ -229,6 +264,10 @@ export abstract class AceBaseIPCPeer extends SimpleEventEmitter {
                 }
 
                 const request = message as ILockRequestMessage;
+                if (this._exiting && this.masterCanBeReplaced && !this._locks.some(l => l.tid === request.data.tid && l.granted)) {
+                    // Don't grant new transaction locks while exiting, the requester will retry with the next master
+                    return;
+                }
                 const result: ILockResponseMessage = { type: 'lock-result', id: request.id, from: this.id, to: request.from, ok: true, data: undefined };
                 try {
                     const lock = await this.lock(request.data);
@@ -393,43 +432,22 @@ export abstract class AceBaseIPCPeer extends SimpleEventEmitter {
             }
         }
 
-        const removeLock = (lockDetails: InternalLockInfo) => {
-            this._locks.splice(this._locks.indexOf(lockDetails), 1);
-            if (this._locks.length === 0) {
-                // this.logger.debug(`No more locks in worker ${this.id}`);
-                this.emit('locks-cleared');
-            }
-        };
+        const removeLock = (lockInfo: InternalLockInfo) => this.removeLockInfo(lockInfo);
+
+        await this.masterKnown;
 
         if (this.isMaster) {
             // Master
+            if (this.recovery && !details.reacquire) {
+                // Locks granted by the previous master must be re-acquired first
+                await this.recovery.done;
+            }
             const lockInfo: InternalLockInfo = { tid: details.tid, granted: false, request: details, lock: null };
             this._locks.push(lockInfo);
             const lock: NodeLock = await this._nodeLocker.lock(details.path, details.tid, details.write, details.comment);
             lockInfo.tid = lock.tid;
             lockInfo.granted = true;
-
-            const createIPCLock = (lock: NodeLock): IAceBaseIPCLock => {
-                return {
-                    get id() { return lock.id; },
-                    get tid() { return lock.tid; },
-                    get path() { return lock.path; },
-                    get forWriting() { return lock.forWriting; },
-                    get expires() { return lock.expires; },
-                    get comment() { return lock.comment; },
-                    get state() { return lock.state; },
-                    release: async () => {
-                        await lock.release();
-                        removeLock(lockInfo);
-                    },
-                    moveToParent: async () => {
-                        const parentLock = await lock.moveToParent();
-                        lockInfo.lock = createIPCLock(parentLock);
-                        return lockInfo.lock;
-                    },
-                };
-            };
-            lockInfo.lock = createIPCLock(lock);
+            lockInfo.lock = this.createMasterLock(lockInfo, lock, removeLock);
             return lockInfo.lock;
         }
         else {
@@ -440,7 +458,7 @@ export abstract class AceBaseIPCPeer extends SimpleEventEmitter {
             const createIPCLock = (result: ILockResponseData): IAceBaseIPCLock => {
                 lockInfo.granted = true;
                 lockInfo.tid = result.tid;
-                lockInfo.lock = {
+                const lock: IAceBaseIPCLock = lockInfo.lock = {
                     id: result.id,
                     tid: result.tid,
                     path: result.path,
@@ -449,30 +467,50 @@ export abstract class AceBaseIPCPeer extends SimpleEventEmitter {
                     expires: result.expires,
                     comment: result.comment,
                     release: async () => {
-                        const req: IUnlockRequestMessage = { type: 'unlock-request', id: ID.generate(), from: this.id, to: this.masterPeerId, data: { id: lockInfo.lock.id } };
-                        await this.request(req);
-                        lockInfo.lock.state = LOCK_STATE.DONE;
-                        // this.logger.trace(`Worker ${this.id} released lock ${lockInfo.lock.id} (tid ${lockInfo.lock.tid}, ${lockInfo.lock.comment}, "/${lockInfo.lock.path}", ${lockInfo.lock.forWriting ? 'write' : 'read'})`);
+                        // eslint-disable-next-line no-constant-condition
+                        while (true) {
+                            if (lockInfo.lock !== lock) {
+                                // We became the master, the lock was converted to a master lock
+                                return lockInfo.lock.release();
+                            }
+                            const req: IUnlockRequestMessage = { type: 'unlock-request', id: ID.generate(), from: this.id, to: this.masterPeerId, data: { id: lock.id } };
+                            try {
+                                await this.request(req);
+                                break;
+                            }
+                            catch (err) {
+                                // If the master changed, the lock was re-acquired from the new master: try again
+                                if (!(err instanceof MasterChangedError)) { throw err; }
+                            }
+                        }
+                        lock.state = LOCK_STATE.DONE;
                         removeLock(lockInfo);
                     },
                     moveToParent: async () => {
-                        const req: IMoveLockRequestMessage = { type: 'move-lock-request', id: ID.generate(), from: this.id, to: this.masterPeerId, data: { id: lockInfo.lock.id, move_to: 'parent' } };
-                        let result;
-                        try {
-                            result = await this.request(req) as ILockResponseData;
+                        let result: ILockResponseData;
+                        // eslint-disable-next-line no-constant-condition
+                        while (true) {
+                            if (lockInfo.lock !== lock) {
+                                // We became the master, the lock was converted to a master lock
+                                return lockInfo.lock.moveToParent();
+                            }
+                            const req: IMoveLockRequestMessage = { type: 'move-lock-request', id: ID.generate(), from: this.id, to: this.masterPeerId, data: { id: lock.id, move_to: 'parent' } };
+                            try {
+                                result = await this.request(req) as ILockResponseData;
+                                break;
+                            }
+                            catch(err) {
+                                if (err instanceof MasterChangedError) { continue; }
+                                // We didn't get new lock?!
+                                lock.state = LOCK_STATE.DONE;
+                                removeLock(lockInfo);
+                                throw err;
+                            }
                         }
-                        catch(err) {
-                            // We didn't get new lock?!
-                            lockInfo.lock.state = LOCK_STATE.DONE;
-                            removeLock(lockInfo);
-                            throw err;
-                        }
-                        lockInfo.lock = createIPCLock(result);
-                        return lockInfo.lock;
+                        return createIPCLock(result);
                     },
                 };
-                // this.logger.debug(`Worker ${this.id} received lock ${lock.id} (tid ${lock.tid}, ${lock.comment}, "/${lock.path}", ${lock.forWriting ? 'write' : 'read'})`);
-                return lockInfo.lock;
+                return lock;
             };
 
             const req: ILockRequestMessage = { type: 'lock-request', id: ID.generate(), from: this.id, to: this.masterPeerId, data: details };
@@ -487,9 +525,129 @@ export abstract class AceBaseIPCPeer extends SimpleEventEmitter {
             }
             if (err) {
                 removeLock(lockInfo);
+                if (err instanceof MasterChangedError) {
+                    // Request again from the new master (which might be us)
+                    return this.lock(details);
+                }
                 throw err;
             }
             return createIPCLock(result);
+        }
+    }
+
+    private createMasterLock(lockInfo: InternalLockInfo, lock: NodeLock, removeLock: (lockInfo: InternalLockInfo) => void): IAceBaseIPCLock {
+        return {
+            get id() { return lock.id; },
+            get tid() { return lock.tid; },
+            get path() { return lock.path; },
+            get forWriting() { return lock.forWriting; },
+            get expires() { return lock.expires; },
+            get comment() { return lock.comment; },
+            get state() { return lock.state; },
+            release: async () => {
+                await lock.release();
+                removeLock(lockInfo);
+            },
+            moveToParent: async () => {
+                const parentLock = await lock.moveToParent();
+                lockInfo.lock = this.createMasterLock(lockInfo, parentLock, removeLock);
+                return lockInfo.lock;
+            },
+        };
+    }
+
+    private removeLockInfo(lockInfo: InternalLockInfo) {
+        const index = this._locks.indexOf(lockInfo);
+        index >= 0 && this._locks.splice(index, 1);
+        if (this._locks.length === 0) {
+            this.emit('locks-cleared');
+        }
+    }
+
+    /**
+     * To be called by IPC implementations when another peer became the master, or this peer became the master
+     * (eg because the previous master's browser tab was closed). Locks granted by the previous master are
+     * re-acquired from the new master, pending requests to the previous master are retried with the new master.
+     * If this peer became the master, it emits a "promoted" event, and it will wait for the other known peers
+     * to re-acquire their locks before granting new locks.
+     * @param masterPeerId id of the new master
+     */
+    protected async changeMaster(masterPeerId: string) {
+        const previous = this.masterPeerId;
+        if (previous === masterPeerId) { return; }
+        this.masterPeerId = masterPeerId;
+        if (typeof previous === 'undefined') {
+            // Master was not known yet, nothing to hand over
+            return;
+        }
+        this.logger.info(`IPC master changed from ${previous} to ${masterPeerId}${this.isMaster ? ' (this peer)' : ''}`);
+
+        if (this.masterCanBeReplaced) {
+            // The previous master gave up its role because it exited or was closed
+            this.removePeer(previous, true);
+        }
+
+        if (this.isMaster) {
+            const peers = new Set(this.peers.map(peer => peer.id));
+            if (peers.size > 0) {
+                let finish: () => void;
+                const done = new Promise<void>(resolve => finish = resolve);
+                const timeout = setTimeout(() => {
+                    this.logger.warn(`Not all IPC peers acknowledged the new master in time: ${[...this.recovery?.peers ?? []].join(', ')}`);
+                    this.recovery?.finish();
+                }, MASTER_RECOVERY_TIMEOUT);
+                this.recovery = {
+                    peers,
+                    done,
+                    finish: () => {
+                        clearTimeout(timeout);
+                        this.recovery = null;
+                        finish();
+                    },
+                };
+            }
+            this.emit('promoted');
+        }
+
+        // Re-acquire locks granted by the previous master
+        const granted = this._locks.filter(lockInfo => lockInfo.granted && lockInfo.lock);
+        await Promise.all(granted.map(async lockInfo => {
+            const { path, tid, forWriting, comment } = lockInfo.lock;
+            try {
+                if (this.isMaster) {
+                    const lock = await this._nodeLocker.lock(path, tid, forWriting, comment);
+                    lockInfo.lock = this.createMasterLock(lockInfo, lock, lockInfo => this.removeLockInfo(lockInfo));
+                }
+                else {
+                    const req: ILockRequestMessage = { type: 'lock-request', id: ID.generate(), from: this.id, to: this.masterPeerId, data: { path, write: forWriting, tid, comment, reacquire: true } };
+                    const result = await this.request(req) as ILockResponseData;
+                    lockInfo.lock.id = result.id;
+                    lockInfo.lock.expires = result.expires;
+                }
+            }
+            catch (err) {
+                this.logger.error(`Could not re-acquire lock on "/${path}" from new IPC master:`, err);
+            }
+        }));
+
+        // Pending requests were sent to the previous master: let them fail, the requesting code retries them
+        for (const { request, reject } of [...this._requests.values()]) {
+            if (request.to === previous) {
+                reject(new MasterChangedError());
+            }
+        }
+
+        if (!this.isMaster) {
+            // Let the new master know we're done re-acquiring locks
+            this.sendMessage({ type: 'master-ack', from: this.id, to: masterPeerId });
+        }
+    }
+
+    private acknowledgeMaster(peerId: string) {
+        if (!this.recovery) { return; }
+        this.recovery.peers.delete(peerId);
+        if (this.recovery.peers.size === 0) {
+            this.recovery.finish();
         }
     }
 
@@ -541,16 +699,36 @@ export abstract class AceBaseIPCPeer extends SimpleEventEmitter {
      * @param request
      * @returns
      */
-    public sendRequest(request: any) {
+    public async sendRequest(request: any): Promise<any> {
+        await this.masterKnown;
         const req: ICustomRequestMessage = { type: 'request', from: this.id, to: this.masterPeerId, id: ID.generate(), data: request };
-        return this.request(req)
-            .catch(err => {
-                this.logger.error(err);
-                throw err;
-            });
+        try {
+            if (this.isMaster) {
+                // This peer became the master after the request was made: handle it ourselves
+                let resolve: (result: any) => void, reject: (err: Error) => void;
+                const promise = new Promise((rs, rj) => { resolve = rs; reject = rj; });
+                this._requests.set(req.id, { resolve, reject, request: req });
+                promise.finally(() => this._requests.delete(req.id)).catch(() => { /* handled below */ });
+                this.emit('request', req);
+                return await promise;
+            }
+            return await this.request(req);
+        }
+        catch (err) {
+            if (err instanceof MasterChangedError) {
+                return this.sendRequest(request);
+            }
+            this.logger.error(err);
+            throw err;
+        }
     }
 
     public replyRequest(requestMessage:IRequestMessage, result: any) {
+        if (requestMessage.from === this.id) {
+            // Request was sent by ourselves (see sendRequest)
+            this._requests.get(requestMessage.id)?.resolve(result);
+            return;
+        }
         const reply:IResponseMessage = { type: 'result', id: requestMessage.id, ok: true, from: this.id, to: requestMessage.from, data: result };
         this.sendMessage(reply);
     }
@@ -686,6 +864,8 @@ export interface ILockRequestData {
     write: boolean
     tid: string
     comment: string
+    /** Set if the lock was granted by a previous master, and is now re-acquired from the new master */
+    reacquire?: boolean
 }
 
 export interface ILockRequestMessage extends IRequestMessage {
