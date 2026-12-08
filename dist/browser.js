@@ -5805,7 +5805,7 @@ class BrowserAceBase extends acebase_local_1.AceBase {
             throw new Error(deprecatedConstructorError);
         }
         super(name, settings);
-        this.settings.ipcEvents = settings.multipleTabs === true;
+        this.settings.ipcEvents = settings.multipleTabs !== false;
     }
     /**
      * Creates an AceBase database instance using IndexedDB as storage engine
@@ -27065,9 +27065,9 @@ class IndexedDBStorageSettings extends __1.StorageSettings {
         super(settings);
         /**
          * Whether to enable cross-tab synchronization
-         * @default false
+         * @default true
          */
-        this.multipleTabs = false;
+        this.multipleTabs = true;
         /**
          * How many seconds to keep node info in memory, to speed up IndexedDB performance.
          * @default 60
@@ -27381,9 +27381,9 @@ class LocalStorageSettings extends __1.StorageSettings {
         this.temp = false;
         /**
          * Whether to enable cross-tab synchronization
-         * @default false
+         * @default true
          */
-        this.multipleTabs = false;
+        this.multipleTabs = true;
         if (typeof settings.temp === 'boolean') {
             this.temp = settings.temp;
         }

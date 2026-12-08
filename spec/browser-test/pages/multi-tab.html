@@ -88,7 +88,7 @@ runTest(async ({ ok, info }) => {
     const tab3 = await openTab();
     ok(tab1.isMaster() && !tab2.isMaster() && !tab3.isMaster(), 'first tab is the master');
 
-    // Events from other tabs (multipleTabs: true)
+    // Events from other tabs (multipleTabs is on by default)
     await tab3.exec(`window.added = 0; db.ref('items').on('child_added', () => window.added++, false);`);
 
     // Concurrent writes and transactions from all tabs

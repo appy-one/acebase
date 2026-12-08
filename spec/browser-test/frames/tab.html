@@ -10,7 +10,7 @@
 // Code runs inside this frame (see exec), so values are created in this frame's realm. Results are passed as JSON.
 let db;
 window.openDb = async (name) => {
-    db = new acebase.AceBase(name, { logLevel: 'error', multipleTabs: true, storage: { path: 'dbs' } });
+    db = new acebase.AceBase(name, { logLevel: 'error', storage: { path: 'dbs' } });
     await db.ready();
 };
 window.isMaster = () => db.api.storage.ipc.isMaster;
