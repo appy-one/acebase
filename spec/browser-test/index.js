@@ -10,6 +10,7 @@
  *
  * Each page in ./pages is opened in a fresh Chrome profile (so IndexedDB starts empty),
  * and reports its results back to the local server by POSTing to /result.
+ * Files in ./frames are served at /frames/..., for pages that load them in iframes (eg to simulate multiple tabs).
  */
 const http = require('http');
 const fs = require('fs');
@@ -19,6 +20,7 @@ const { spawn, execFileSync } = require('child_process');
 
 const root = path.resolve(__dirname, '../..');
 const pagesDir = path.join(__dirname, 'pages');
+const framesDir = path.join(__dirname, 'frames');
 const PAGE_TIMEOUT = 5 * 60 * 1000;
 
 function findChrome() {
@@ -136,6 +138,7 @@ async function main() {
         '/helper.js': path.join(__dirname, 'helper.js'),
     };
     allPages.forEach(page => files[`/${page}.html`] = path.join(pagesDir, `${page}.html`));
+    fs.readdirSync(framesDir).forEach(file => files[`/frames/${file}`] = path.join(framesDir, file));
     const server = await startServer(files);
 
     let failures = 0;

@@ -695,6 +695,15 @@ export class DataIndex {
     }
 
     /**
+     * Clears cached results and reopens the index file before it is used next. Used when this process
+     * became the IPC master: the previous master might have changed or rebuilt the index.
+     */
+    reopen() {
+        this._cache.clear();
+        this._reopenTree = true;
+    }
+
+    /**
      * Handles an `index.updated` IPC notification from the master (workers only): the index was updated
      * by the master, cached query results are outdated. If the master has rebuilt the index, its file was
      * replaced and our open file descriptor points to the old (deleted) file: the tree must be reopened.

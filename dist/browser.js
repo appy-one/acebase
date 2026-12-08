@@ -14001,6 +14001,14 @@ class DataIndex {
         ipc.sendNotification({ type: 'index.updated', fileName: this.fileName, generation: this._generation });
     }
     /**
+     * Clears cached results and reopens the index file before it is used next. Used when this process
+     * became the IPC master: the previous master might have changed or rebuilt the index.
+     */
+    reopen() {
+        this._cache.clear();
+        this._reopenTree = true;
+    }
+    /**
      * Handles an `index.updated` IPC notification from the master (workers only): the index was updated
      * by the master, cached query results are outdated. If the master has rebuilt the index, its file was
      * replaced and our open file descriptor points to the old (deleted) file: the tree must be reopened.
@@ -17074,14 +17082,35 @@ Object.defineProperty(exports, "IPCSocketPeer", { enumerable: true, get: functio
 Object.defineProperty(exports, "NetIPCServer", { enumerable: true, get: function () { return not_supported_1.NotSupported; } });
 /**
  * Browser tabs IPC. Database changes and events will be synchronized automatically.
- * Locking of resources will be done by the election of a single locking master:
- * the one with the lowest id.
+ * Locking of resources is done by a single master tab (or worker). If the Web Locks API is available, the master is
+ * the context that holds the "acebase:<dbname>" lock: if it is closed (or crashes), the next context in line gets the lock
+ * and becomes the new master. Without Web Locks API, the peer with the lowest id is elected as master.
  */
 class IPCPeer extends ipc_1.AceBaseIPCPeer {
     constructor(storage) {
+        var _a;
         super(storage, acebase_core_1.ID.generate());
-        this.masterPeerId = this.id; // We don't know who the master is yet...
+        this.useWebLocks = typeof navigator !== 'undefined' && typeof ((_a = navigator.locks) === null || _a === void 0 ? void 0 : _a.request) === 'function';
+        /** Term of the current master */
+        this.masterTerm = 0;
+        this.masterIsKnown = false;
+        /** Set once the exit event was emitted: the storage is closing, messages are ignored from then on */
+        this.exited = false;
         this.ipcType = 'browser.bcc';
+        if (this.useWebLocks) {
+            // Master is determined by the Web Lock: another tab takes over when the master exits
+            this.masterCanBeReplaced = true;
+            // Wait until we know who the master is
+            let resolveMasterKnown;
+            this.masterKnown = new Promise(resolve => resolveMasterKnown = resolve);
+            this.once('master-known', () => resolveMasterKnown());
+        }
+        else {
+            this.masterPeerId = this.id; // We don't know who the master is yet...
+        }
+        // Registered before the storage's exit handler (that closes the database), so we stop handling requests first.
+        // Pending requests of other peers are then retried with the next master
+        this.once('exit', () => { this.exited = true; });
         // Setup process exit handler
         // Monitor onbeforeunload event to say goodbye when the window is closed
         addEventListener('beforeunload', () => {
@@ -17144,6 +17173,10 @@ class IPCPeer extends ipc_1.AceBaseIPCPeer {
             // No localStorage either, this is probably an old browser running in a webworker
             this.logger.warn(`[BroadcastChannel] not supported`);
             this.sendMessage = () => { };
+            // We can't communicate with other contexts, so we're on our own
+            this.useWebLocks = false;
+            this.masterPeerId = this.id;
+            this.emitOnce('master-known');
             return;
         }
         // Monitor incoming messages
@@ -17153,7 +17186,27 @@ class IPCPeer extends ipc_1.AceBaseIPCPeer {
                 // Message is for somebody else. Ignore
                 return;
             }
+            if (this.exited && this.masterCanBeReplaced) {
+                return;
+            }
             this.logger.trace(`[BroadcastChannel] received: `, message);
+            if (this.useWebLocks) {
+                if (message.type === 'master') {
+                    const { term } = message.data;
+                    if (this.isMaster || term <= this.masterTerm) {
+                        // We hold the master lock, or this is a delayed announcement of a previous master
+                        return;
+                    }
+                    this.setMaster(message.from, term);
+                    return;
+                }
+                await this.handleMessage(message);
+                if (message.type === 'hello' && message.to !== this.id && this.isMaster) {
+                    // Let the new peer know we are the master
+                    this.announceMaster(message.from);
+                }
+                return;
+            }
             if (message.type === 'hello' && message.from < this.masterPeerId) {
                 // This peer was created before other peer we thought was the master
                 this.masterPeerId = message.from;
@@ -17164,32 +17217,11 @@ class IPCPeer extends ipc_1.AceBaseIPCPeer {
                 this.logger.info(`[BroadcastChannel] Master tab ${this.masterPeerId} is leaving`);
                 // Elect new master
                 const allPeerIds = this.peers.map(peer => peer.id).concat(this.id).filter(id => id !== this.masterPeerId); // All peers, including us, excluding the leaving master peer
-                this.masterPeerId = allPeerIds.sort()[0];
-                this.logger.info(`[BroadcastChannel] ${this.masterPeerId === this.id ? 'We are' : `tab ${this.masterPeerId} is`} the new master. Requesting ${this._locks.length} locks (${this._locks.filter(r => !r.granted).length} pending)`);
-                // Let the new master take over any locks and lock requests.
-                const requests = this._locks.splice(0); // Copy and clear current lock requests before granted locks are requested again.
-                // Request previously granted locks again
-                await Promise.all(requests.filter(req => req.granted).map(async (req) => {
-                    // Prevent race conditions: if the existing lock is released or moved to parent before it was
-                    // moved to the new master peer, we'll resolve their promises after releasing/moving the new lock
-                    let released, movedToParent;
-                    req.lock.release = () => { return new Promise(resolve => released = resolve); };
-                    req.lock.moveToParent = () => { return new Promise(resolve => movedToParent = resolve); };
-                    // Request lock again:
-                    const lock = await this.lock({ path: req.lock.path, write: req.lock.forWriting, tid: req.lock.tid, comment: req.lock.comment });
-                    if (movedToParent) {
-                        const newLock = await lock.moveToParent();
-                        movedToParent(newLock);
-                    }
-                    if (released) {
-                        await lock.release();
-                        released();
-                    }
-                }));
-                // Now request pending locks again
-                await Promise.all(requests.filter(req => !req.granted).map(async (req) => {
-                    await this.lock(req.request);
-                }));
+                const newMasterId = allPeerIds.sort()[0];
+                this.logger.info(`[BroadcastChannel] ${newMasterId === this.id ? 'We are' : `tab ${newMasterId} is`} the new master.`);
+                await this.handleMessage(message); // Remove the leaving peer first
+                await this.changeMaster(newMasterId);
+                return;
             }
             return this.handleMessage(message);
         });
@@ -17200,6 +17232,44 @@ class IPCPeer extends ipc_1.AceBaseIPCPeer {
         // Send hello to other peers
         const helloMsg = { type: 'hello', from: this.id, data: undefined };
         this.sendMessage(helloMsg);
+        if (this.useWebLocks) {
+            // Request the master lock. It is granted right away if there is no master, otherwise once the current master
+            // (and other contexts queued before us) closed. It's held until we exit, or the context is closed.
+            navigator.locks.request(`acebase:${storage.name}`, () => {
+                const held = new Promise(resolve => this.releaseMasterLock = resolve);
+                if (this._exiting) {
+                    this.releaseMasterLock();
+                    return held;
+                }
+                const term = Math.max(Date.now(), this.masterTerm + 1);
+                this.setMaster(this.id, term);
+                this.announceMaster();
+                return held;
+            }).catch(err => {
+                this.logger.error('Could not request IPC master lock:', err);
+            });
+        }
+    }
+    setMaster(peerId, term) {
+        this.masterTerm = term;
+        this.changeMaster(peerId).catch(err => {
+            this.logger.error('Error changing IPC master:', err);
+        });
+        if (!this.masterIsKnown) {
+            // Only once: emitOnce throws if called again. (In the master lock callback, that would release the lock right away)
+            this.masterIsKnown = true;
+            this.emitOnce('master-known');
+        }
+    }
+    announceMaster(to) {
+        const message = { type: 'master', from: this.id, to, data: { term: this.masterTerm } };
+        this.sendMessage(message);
+    }
+    async exit(code = 0) {
+        var _a;
+        await super.exit(code);
+        // Let the next context in line become the master
+        (_a = this.releaseMasterLock) === null || _a === void 0 ? void 0 : _a.call(this);
     }
     sendMessage(message) {
         this.logger.trace(`[BroadcastChannel] sending: `, message);
@@ -17211,7 +17281,7 @@ exports.IPCPeer = IPCPeer;
 },{"../not-supported":84,"./ipc":75,"acebase-core":12}],75:[function(require,module,exports){
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.AceBaseIPCPeer = exports.AceBaseIPCPeerExitingError = void 0;
+exports.AceBaseIPCPeer = exports.MasterChangedError = exports.AceBaseIPCPeerExitingError = void 0;
 const acebase_core_1 = require("acebase-core");
 const node_lock_1 = require("../node-lock");
 class AceBaseIPCPeerExitingError extends Error {
@@ -17219,11 +17289,27 @@ class AceBaseIPCPeerExitingError extends Error {
 }
 exports.AceBaseIPCPeerExitingError = AceBaseIPCPeerExitingError;
 /**
+ * Pending requests to the IPC master are rejected with this error if the master changed before it replied.
+ * The requesting code then retries the request with the new master.
+ */
+class MasterChangedError extends Error {
+    constructor() { super('IPC master changed'); }
+}
+exports.MasterChangedError = MasterChangedError;
+/** Max time a new master waits for other peers to re-acquire their locks before granting new locks */
+const MASTER_RECOVERY_TIMEOUT = 2000;
+/**
  * Base class for Inter Process Communication, enables vertical scaling: using more CPU's on the same machine to share workload.
  * These processes will have to communicate with eachother because they are reading and writing to the same database file
  */
 class AceBaseIPCPeer extends acebase_core_1.SimpleEventEmitter {
     get isMaster() { return this.masterPeerId === this.id; }
+    /**
+     * Waits until it is known which peer is the master
+     */
+    waitForMaster() {
+        return this.masterKnown;
+    }
     constructor(storage, id, dbname = storage.name) {
         super();
         this.storage = storage;
@@ -17233,6 +17319,18 @@ class AceBaseIPCPeer extends acebase_core_1.SimpleEventEmitter {
         this.ourSubscriptions = [];
         this.remoteSubscriptions = [];
         this.peers = [];
+        /**
+         * Whether another peer takes over the master role when the master exits (browser tabs). If so, an exiting master
+         * does not deny lock requests for new transactions, but leaves them unanswered: they are retried with the new master.
+         */
+        this.masterCanBeReplaced = false;
+        /** Resolves once it is known which peer is the master. IPC implementations that need to determine this first can replace it */
+        this.masterKnown = Promise.resolve();
+        /**
+         * Set while a new master waits for other peers to re-acquire the locks they got from the previous master.
+         * New locks are not granted until all known peers acknowledged the new master, or the recovery timed out.
+         */
+        this.recovery = null;
         this._exiting = false;
         this._locks = [];
         this._requests = new Map();
@@ -17339,6 +17437,7 @@ class AceBaseIPCPeer extends acebase_core_1.SimpleEventEmitter {
             return;
         }
         this.peers.splice(this.peers.indexOf(peer), 1);
+        this.acknowledgeMaster(id); // A leaving peer won't re-acquire locks
         // Remove their subscriptions
         const subscriptions = this.remoteSubscriptions.filter(sub => sub.for === id);
         subscriptions.forEach(sub => {
@@ -17391,6 +17490,7 @@ class AceBaseIPCPeer extends acebase_core_1.SimpleEventEmitter {
         switch (message.type) {
             case 'hello': return this.addPeer(message.from, message.to !== this.id);
             case 'bye': return this.removePeer(message.from, true);
+            case 'master-ack': return this.acknowledgeMaster(message.from);
             case 'subscribe': return this.addRemoteSubscription(message.from, message.data);
             case 'unsubscribe': return this.cancelRemoteSubscription(message.from, message.data);
             case 'event': {
@@ -17414,6 +17514,10 @@ class AceBaseIPCPeer extends acebase_core_1.SimpleEventEmitter {
                     throw new Error(`Workers are not supposed to receive lock requests!`);
                 }
                 const request = message;
+                if (this._exiting && this.masterCanBeReplaced && !this._locks.some(l => l.tid === request.data.tid && l.granted)) {
+                    // Don't grant new transaction locks while exiting, the requester will retry with the next master
+                    return;
+                }
                 const result = { type: 'lock-result', id: request.id, from: this.id, to: request.from, ok: true, data: undefined };
                 try {
                     const lock = await this.lock(request.data);
@@ -17557,41 +17661,20 @@ class AceBaseIPCPeer extends acebase_core_1.SimpleEventEmitter {
                 throw new AceBaseIPCPeerExitingError('new transaction lock denied because the IPC peer is exiting');
             }
         }
-        const removeLock = (lockDetails) => {
-            this._locks.splice(this._locks.indexOf(lockDetails), 1);
-            if (this._locks.length === 0) {
-                // this.logger.debug(`No more locks in worker ${this.id}`);
-                this.emit('locks-cleared');
-            }
-        };
+        const removeLock = (lockInfo) => this.removeLockInfo(lockInfo);
+        await this.masterKnown;
         if (this.isMaster) {
             // Master
+            if (this.recovery && !details.reacquire) {
+                // Locks granted by the previous master must be re-acquired first
+                await this.recovery.done;
+            }
             const lockInfo = { tid: details.tid, granted: false, request: details, lock: null };
             this._locks.push(lockInfo);
             const lock = await this._nodeLocker.lock(details.path, details.tid, details.write, details.comment);
             lockInfo.tid = lock.tid;
             lockInfo.granted = true;
-            const createIPCLock = (lock) => {
-                return {
-                    get id() { return lock.id; },
-                    get tid() { return lock.tid; },
-                    get path() { return lock.path; },
-                    get forWriting() { return lock.forWriting; },
-                    get expires() { return lock.expires; },
-                    get comment() { return lock.comment; },
-                    get state() { return lock.state; },
-                    release: async () => {
-                        await lock.release();
-                        removeLock(lockInfo);
-                    },
-                    moveToParent: async () => {
-                        const parentLock = await lock.moveToParent();
-                        lockInfo.lock = createIPCLock(parentLock);
-                        return lockInfo.lock;
-                    },
-                };
-            };
-            lockInfo.lock = createIPCLock(lock);
+            lockInfo.lock = this.createMasterLock(lockInfo, lock, removeLock);
             return lockInfo.lock;
         }
         else {
@@ -17601,7 +17684,7 @@ class AceBaseIPCPeer extends acebase_core_1.SimpleEventEmitter {
             const createIPCLock = (result) => {
                 lockInfo.granted = true;
                 lockInfo.tid = result.tid;
-                lockInfo.lock = {
+                const lock = lockInfo.lock = {
                     id: result.id,
                     tid: result.tid,
                     path: result.path,
@@ -17610,30 +17693,54 @@ class AceBaseIPCPeer extends acebase_core_1.SimpleEventEmitter {
                     expires: result.expires,
                     comment: result.comment,
                     release: async () => {
-                        const req = { type: 'unlock-request', id: acebase_core_1.ID.generate(), from: this.id, to: this.masterPeerId, data: { id: lockInfo.lock.id } };
-                        await this.request(req);
-                        lockInfo.lock.state = node_lock_1.LOCK_STATE.DONE;
-                        // this.logger.trace(`Worker ${this.id} released lock ${lockInfo.lock.id} (tid ${lockInfo.lock.tid}, ${lockInfo.lock.comment}, "/${lockInfo.lock.path}", ${lockInfo.lock.forWriting ? 'write' : 'read'})`);
+                        // eslint-disable-next-line no-constant-condition
+                        while (true) {
+                            if (lockInfo.lock !== lock) {
+                                // We became the master, the lock was converted to a master lock
+                                return lockInfo.lock.release();
+                            }
+                            const req = { type: 'unlock-request', id: acebase_core_1.ID.generate(), from: this.id, to: this.masterPeerId, data: { id: lock.id } };
+                            try {
+                                await this.request(req);
+                                break;
+                            }
+                            catch (err) {
+                                // If the master changed, the lock was re-acquired from the new master: try again
+                                if (!(err instanceof MasterChangedError)) {
+                                    throw err;
+                                }
+                            }
+                        }
+                        lock.state = node_lock_1.LOCK_STATE.DONE;
                         removeLock(lockInfo);
                     },
                     moveToParent: async () => {
-                        const req = { type: 'move-lock-request', id: acebase_core_1.ID.generate(), from: this.id, to: this.masterPeerId, data: { id: lockInfo.lock.id, move_to: 'parent' } };
                         let result;
-                        try {
-                            result = await this.request(req);
+                        // eslint-disable-next-line no-constant-condition
+                        while (true) {
+                            if (lockInfo.lock !== lock) {
+                                // We became the master, the lock was converted to a master lock
+                                return lockInfo.lock.moveToParent();
+                            }
+                            const req = { type: 'move-lock-request', id: acebase_core_1.ID.generate(), from: this.id, to: this.masterPeerId, data: { id: lock.id, move_to: 'parent' } };
+                            try {
+                                result = await this.request(req);
+                                break;
+                            }
+                            catch (err) {
+                                if (err instanceof MasterChangedError) {
+                                    continue;
+                                }
+                                // We didn't get new lock?!
+                                lock.state = node_lock_1.LOCK_STATE.DONE;
+                                removeLock(lockInfo);
+                                throw err;
+                            }
                         }
-                        catch (err) {
-                            // We didn't get new lock?!
-                            lockInfo.lock.state = node_lock_1.LOCK_STATE.DONE;
-                            removeLock(lockInfo);
-                            throw err;
-                        }
-                        lockInfo.lock = createIPCLock(result);
-                        return lockInfo.lock;
+                        return createIPCLock(result);
                     },
                 };
-                // this.logger.debug(`Worker ${this.id} received lock ${lock.id} (tid ${lock.tid}, ${lock.comment}, "/${lock.path}", ${lock.forWriting ? 'write' : 'read'})`);
-                return lockInfo.lock;
+                return lock;
             };
             const req = { type: 'lock-request', id: acebase_core_1.ID.generate(), from: this.id, to: this.masterPeerId, data: details };
             let result, err;
@@ -17646,9 +17753,125 @@ class AceBaseIPCPeer extends acebase_core_1.SimpleEventEmitter {
             }
             if (err) {
                 removeLock(lockInfo);
+                if (err instanceof MasterChangedError) {
+                    // Request again from the new master (which might be us)
+                    return this.lock(details);
+                }
                 throw err;
             }
             return createIPCLock(result);
+        }
+    }
+    createMasterLock(lockInfo, lock, removeLock) {
+        return {
+            get id() { return lock.id; },
+            get tid() { return lock.tid; },
+            get path() { return lock.path; },
+            get forWriting() { return lock.forWriting; },
+            get expires() { return lock.expires; },
+            get comment() { return lock.comment; },
+            get state() { return lock.state; },
+            release: async () => {
+                await lock.release();
+                removeLock(lockInfo);
+            },
+            moveToParent: async () => {
+                const parentLock = await lock.moveToParent();
+                lockInfo.lock = this.createMasterLock(lockInfo, parentLock, removeLock);
+                return lockInfo.lock;
+            },
+        };
+    }
+    removeLockInfo(lockInfo) {
+        const index = this._locks.indexOf(lockInfo);
+        index >= 0 && this._locks.splice(index, 1);
+        if (this._locks.length === 0) {
+            this.emit('locks-cleared');
+        }
+    }
+    /**
+     * To be called by IPC implementations when another peer became the master, or this peer became the master
+     * (eg because the previous master's browser tab was closed). Locks granted by the previous master are
+     * re-acquired from the new master, pending requests to the previous master are retried with the new master.
+     * If this peer became the master, it emits a "promoted" event, and it will wait for the other known peers
+     * to re-acquire their locks before granting new locks.
+     * @param masterPeerId id of the new master
+     */
+    async changeMaster(masterPeerId) {
+        const previous = this.masterPeerId;
+        if (previous === masterPeerId) {
+            return;
+        }
+        this.masterPeerId = masterPeerId;
+        if (typeof previous === 'undefined') {
+            // Master was not known yet, nothing to hand over
+            return;
+        }
+        this.logger.info(`IPC master changed from ${previous} to ${masterPeerId}${this.isMaster ? ' (this peer)' : ''}`);
+        if (this.masterCanBeReplaced) {
+            // The previous master gave up its role because it exited or was closed
+            this.removePeer(previous, true);
+        }
+        if (this.isMaster) {
+            const peers = new Set(this.peers.map(peer => peer.id));
+            if (peers.size > 0) {
+                let finish;
+                const done = new Promise(resolve => finish = resolve);
+                const timeout = setTimeout(() => {
+                    var _a, _b, _c;
+                    this.logger.warn(`Not all IPC peers acknowledged the new master in time: ${[...(_b = (_a = this.recovery) === null || _a === void 0 ? void 0 : _a.peers) !== null && _b !== void 0 ? _b : []].join(', ')}`);
+                    (_c = this.recovery) === null || _c === void 0 ? void 0 : _c.finish();
+                }, MASTER_RECOVERY_TIMEOUT);
+                this.recovery = {
+                    peers,
+                    done,
+                    finish: () => {
+                        clearTimeout(timeout);
+                        this.recovery = null;
+                        finish();
+                    },
+                };
+            }
+            this.emit('promoted');
+        }
+        // Re-acquire locks granted by the previous master
+        const granted = this._locks.filter(lockInfo => lockInfo.granted && lockInfo.lock);
+        await Promise.all(granted.map(async (lockInfo) => {
+            const { path, tid, forWriting, comment } = lockInfo.lock;
+            try {
+                if (this.isMaster) {
+                    const lock = await this._nodeLocker.lock(path, tid, forWriting, comment);
+                    lockInfo.lock = this.createMasterLock(lockInfo, lock, lockInfo => this.removeLockInfo(lockInfo));
+                }
+                else {
+                    const req = { type: 'lock-request', id: acebase_core_1.ID.generate(), from: this.id, to: this.masterPeerId, data: { path, write: forWriting, tid, comment, reacquire: true } };
+                    const result = await this.request(req);
+                    lockInfo.lock.id = result.id;
+                    lockInfo.lock.expires = result.expires;
+                }
+            }
+            catch (err) {
+                this.logger.error(`Could not re-acquire lock on "/${path}" from new IPC master:`, err);
+            }
+        }));
+        // Pending requests were sent to the previous master: let them fail, the requesting code retries them
+        for (const { request, reject } of [...this._requests.values()]) {
+            if (request.to === previous) {
+                reject(new MasterChangedError());
+            }
+        }
+        if (!this.isMaster) {
+            // Let the new master know we're done re-acquiring locks
+            this.sendMessage({ type: 'master-ack', from: this.id, to: masterPeerId });
+        }
+    }
+    acknowledgeMaster(peerId) {
+        if (!this.recovery) {
+            return;
+        }
+        this.recovery.peers.delete(peerId);
+        if (this.recovery.peers.size === 0) {
+            this.recovery.finish();
         }
     }
     async request(req) {
@@ -17694,15 +17917,36 @@ class AceBaseIPCPeer extends acebase_core_1.SimpleEventEmitter {
      * @param request
      * @returns
      */
-    sendRequest(request) {
+    async sendRequest(request) {
+        await this.masterKnown;
         const req = { type: 'request', from: this.id, to: this.masterPeerId, id: acebase_core_1.ID.generate(), data: request };
-        return this.request(req)
-            .catch(err => {
+        try {
+            if (this.isMaster) {
+                // This peer became the master after the request was made: handle it ourselves
+                let resolve, reject;
+                const promise = new Promise((rs, rj) => { resolve = rs; reject = rj; });
+                this._requests.set(req.id, { resolve, reject, request: req });
+                promise.finally(() => this._requests.delete(req.id)).catch(() => { });
+                this.emit('request', req);
+                return await promise;
+            }
+            return await this.request(req);
+        }
+        catch (err) {
+            if (err instanceof MasterChangedError) {
+                return this.sendRequest(request);
+            }
             this.logger.error(err);
             throw err;
-        });
+        }
     }
     replyRequest(requestMessage, result) {
+        var _a;
+        if (requestMessage.from === this.id) {
+            // Request was sent by ourselves (see sendRequest)
+            (_a = this._requests.get(requestMessage.id)) === null || _a === void 0 ? void 0 : _a.resolve(result);
+            return;
+        }
         const reply = { type: 'result', id: requestMessage.id, ok: true, from: this.id, to: requestMessage.from, data: result };
         this.sendMessage(reply);
     }
@@ -18637,20 +18881,37 @@ exports.pfs = void 0;
 const acebase_core_1 = require("acebase-core");
 const flags_js_1 = require("./flags.js");
 const thread_safe_js_1 = require("../thread-safe.js");
-// Work in progress: browser fs implementation for working with large binary files
-// TODO:
-// - add cache options:
-//   - cache.limit: limit cache memory used
-//   - cache.enabled: enable/disable cache
-//   - cache.time: seconds to keep in cache
-// - multiple tabs detection, setup IPC channel
+/*
+    Browser implementation of pfs, storing files in IndexedDB.
+
+    Storage layout:
+    - Directory database "acebase-fs": object store "files" maps file paths to file ids, object store "orphans"
+      contains ids of files that were removed or replaced (by rename). Like inodes on a real file system, open
+      files keep working after they were removed or replaced. Their storage is deleted once no context has
+      them open anymore. AceBase relies on this: an index rebuild replaces the index file while other tabs
+      may still be reading the old one, until they are notified to reopen it.
+    - Each file is stored in its own database "acebase-fs:<id>", with object stores "stat" (file stats) and
+      "data" (blocks of BLOCK_SIZE bytes).
+
+    Multiple browsing contexts (tabs, workers) can open the same file. Access is coordinated per file with
+    the Web Locks API:
+    - The first context that opens a file gets an exclusive lock, and uses a block cache and delayed commits.
+    - If another context opens the file, it asks the lock holder (through a BroadcastChannel) to share the file.
+      The holder commits pending writes, drops its cache and switches to shared mode. All contexts then read and
+      write directly from and to IndexedDB, each read, write or truncate in a single transaction, so changes
+      are immediately visible to everyone and concurrent read-modify-writes of the same block are atomic.
+    - Without Web Locks API or BroadcastChannel support, files are always opened in shared mode.
+*/
 const DEBUG_MODE = false;
-const USE_CACHE = true;
 const MAX_UNCOMMITTED_BLOCKS = 64; // max number of uncommitted block writes before forcing immediate commit (64 = 512KB with 8192b sized blocks)
 const COMMIT_TIMEOUT = 500; // ms after last write
-const BLOCK_SIZE = 8192; // or 4096
-const REMOVE_BLOCKED_TIMEOUT = 10000; // ms to wait for open connections to close before failing to remove a file
+const BLOCK_SIZE = 8192;
 const MAX_CACHE_ENTRIES = 1000; // 8MB cache with blocksize 8192
+const SHARE_WAIT_WARNING = 5000; // ms to wait for a file to be shared by another context before logging a warning
+const DIRECTORY_DB_NAME = 'acebase-fs';
+const FILE_DB_PREFIX = 'acebase-fs:';
+const LOCK_PREFIX = 'acebase-fs:';
+const CHANNEL_NAME = 'acebase-fs';
 // Minimal polyfill for Node.js Buffer, only installed if no (polyfilled) Buffer is available.
 // Uses globalThis so it also works in Web Workers, where window is not defined.
 class BrowserBuffer {
@@ -18673,7 +18934,7 @@ if (typeof globalThis.Buffer === 'undefined') {
     globalThis.Buffer = BrowserBuffer;
 }
 class pfs {
-    static get hasFileSystem() { return true; } // Yeah!
+    static get hasFileSystem() { return true; }
     static get fs() { return null; }
     static get flags() {
         return flags_js_1.flags;
@@ -18681,9 +18942,15 @@ class pfs {
     static async exists(path) {
         return exists(path);
     }
+    /**
+     * Opens a file for reading, writing or both
+     * @param path
+     * @param flags see pfs.flags, default is pfs.flags.read ('r')
+     * @param mode not used
+     * @returns returns a promise that resolves with fd (file descriptor)
+     */
     static async open(path, flags, mode) {
-        // TODO: flags, mode
-        return await openFile(path, flags);
+        return openFile(path, flags);
     }
     static async close(fd) {
         return closeFile(fd);
@@ -18712,7 +18979,7 @@ class pfs {
     }
     /**
      * Asynchronously writes data to a file, replacing the file if it already exists.
-     * @param path filename or file descriptor
+     * @param path filename
      * @param data string or binary data to write. if data is a buffer, encoding option is ignored
      * @param options encoding to use or object specifying encoding and/or flag and mode to use.
      * @param options.encoding default is 'utf8'. Not used if data is a buffer
@@ -18722,18 +18989,20 @@ class pfs {
      */
     static async writeFile(path, data, options) {
         const flag = (typeof options === 'object' && options.flag) || flags_js_1.flags.write;
-        const fd = await openFile(path, flag);
-        await truncate(fd, 0);
         if (typeof data === 'string') {
             const encoding = typeof options === 'string' ? options : options === null || options === void 0 ? void 0 : options.encoding;
             if (typeof encoding === 'string' && encoding !== 'utf8') {
                 throw new Error(`${encoding} encoding not supported by browser fs`);
             }
-            const encoder = new TextEncoder();
-            data = encoder.encode(data);
+            data = new TextEncoder().encode(data);
         }
-        await write(fd, data, 0, data.byteLength, 0);
-        await closeFile(fd);
+        const fd = await openFile(path, flag);
+        try {
+            await write(fd, data, 0, data.byteLength, null);
+        }
+        finally {
+            await closeFile(fd);
+        }
     }
     /**
      * Reads from an open file
@@ -18750,7 +19019,7 @@ class pfs {
             offset = 0;
         }
         if (typeof length === 'undefined') {
-            length = buffer.byteLength;
+            length = buffer.byteLength - offset;
         }
         if (typeof position === 'undefined') {
             position = null;
@@ -18759,22 +19028,27 @@ class pfs {
     }
     /**
      * Asynchronously reads the entire contents of a file.
-     * @param path filename or file descriptor
+     * @param path filename
      * @param options encoding to use or object specifying encoding and/or flag to use. 'utf8' will return the read data as a string
      * @param options.encoding default is null, will return the raw buffer.
      * @param options.flag see pfs.flags, default is pfs.flags.read ('r')
      * @returns returns a promise that resolves with a string if an encoding was specified, or a raw buffer otherwise
      */
     static async readFile(path, options) {
-        const fd = await openFile(path, flags_js_1.flags.read);
         const encoding = typeof options === 'string' ? options : options === null || options === void 0 ? void 0 : options.encoding;
-        const size = openFiles[fd].stat.size;
-        const buffer = new Uint8Array(size); // Buffer.alloc(size);
-        await read(fd, buffer, 0, size, 0);
-        await closeFile(fd);
+        const flag = (typeof options === 'object' && options.flag) || flags_js_1.flags.read;
+        const fd = await openFile(path, flag);
+        let buffer;
+        try {
+            const { size } = await currentStat(fds[fd].handle);
+            buffer = new Uint8Array(size);
+            await read(fd, buffer, 0, size, 0);
+        }
+        finally {
+            await closeFile(fd);
+        }
         if (typeof encoding === 'string') {
-            const decoder = new TextDecoder(encoding);
-            return decoder.decode(buffer);
+            return new TextDecoder(encoding).decode(buffer);
         }
         return buffer;
     }
@@ -18785,9 +19059,13 @@ class pfs {
      * @returns returns a promise that resolves once the file has been truncated
      */
     static async truncate(path, len = 0) {
-        const fd = await openFile(path, flags_js_1.flags.write);
-        await truncate(fd, len);
-        await closeFile(fd);
+        const fd = await openFile(path, flags_js_1.flags.readAndWrite);
+        try {
+            await truncate(fd, len);
+        }
+        finally {
+            await closeFile(fd);
+        }
     }
     /**
      * Truncates an open file asynchronously
@@ -18801,31 +19079,28 @@ class pfs {
     /**
      * Reads the contents of a directory. returns a promise that resolves with an array of names or entries
      * @param path
-     * @param options can be a string specifying an encoding, or an object with an encoding property specifying the character encoding to use for the filenames passed to the callback. If the encoding is set to 'buffer', the filenames returned will be passed as Buffer objects.
+     * @param options can be a string specifying an encoding, or an object with an encoding property specifying the character encoding to use for the filenames passed to the callback.
      * @param options.encoding default 'utf8'
      * @param options.withFileTypes default is false
      * @returns returns a promise that resolves with an array of filenames or entries, excluding directories '.' and '..'.
      */
     static async readdir(path, options) {
         const entries = await listDirEntries(path);
-        if (typeof options === 'undefined' || (typeof options === 'object' && !options.withFileTypes)) {
-            return entries.map(e => e.name);
+        if (typeof options === 'object' && options.withFileTypes) {
+            return entries;
         }
-        return entries;
+        return entries.map(e => e.name);
     }
     /**
-     * Asynchronously creates a directory
+     * Asynchronously creates a directory. Directories are implicit in the browser fs, this is a no-op
      * @param path
-     * @param options optional, can be an integer specifying mode (permission and sticky bits), or an object with a mode property and a recursive property indicating whether parent folders should be created.
-     * @param options.recursive default is false
-     * @param options.mode Not supported on Windows. default is 0o777
-     * @returns returns a promise that resolves once the dir has been created
+     * @param options
      */
     static async mkdir(path, options) {
-        // noop
+        // no-op
     }
     /**
-     * Asynchronously removes a file or symbolic link
+     * Asynchronously removes a file. If the file is still open, it can be used until it is closed.
      * @param path
      * @returns returns a promise that resolves once the file has been removed
      */
@@ -18833,25 +19108,23 @@ class pfs {
         return removeFile(path);
     }
     /**
-     * (Alias for unlink) Asynchronously removes a file or symbolic link
+     * (Alias for unlink) Asynchronously removes a file
      * @param path
      * @returns returns a promise that resolves once the file has been removed
      */
     static rm(path) { return this.unlink(path); }
     /**
-     * Asynchronously removes a file or symbolic link
+     * Asynchronously removes a directory
      * @param path
-     * @returns returns a promise that resolves once the file has been removed
+     * @returns returns a promise that resolves once the directory has been removed
      */
     static async rmdir(path, options) {
         const entries = await listDirEntries(path);
+        if (entries.length > 0 && !(options === null || options === void 0 ? void 0 : options.recursive)) {
+            throw fsError('ENOTEMPTY', `directory not empty, rmdir '${path}'`);
+        }
         for (const entry of entries) {
             if (entry.isDirectory()) {
-                if (!(options === null || options === void 0 ? void 0 : options.recursive)) {
-                    const err = new Error('Directory not empty');
-                    err.code = 'ENOTEMPTY';
-                    throw err;
-                }
                 await this.rmdir(`${path}/${entry.name}`, options);
             }
             else {
@@ -18861,8 +19134,7 @@ class pfs {
     }
     /**
      * Asynchronously rename file at oldPath to the pathname provided as newPath.
-     * In the case that newPath already exists, it will be overwritten. If there is
-     * a directory at newPath, an error will be raised instead
+     * In the case that newPath already exists, it will be overwritten. Open files keep working.
      * @param oldPath
      * @param newPath
      * @returns returns a promise that resolves once the file has been renamed
@@ -18872,9 +19144,9 @@ class pfs {
     }
     /**
      * Asynchronous stat(2) - Get file status
-     * @param path A path to a file. If a URL is provided, it must use the file:
+     * @param path A path to a file
      * @param options
-     * @param options.bigint
+     * @param options.bigint not supported
      * @returns returns a promise that resolves with the file stats
      */
     static stat(path, options) {
@@ -18886,7 +19158,13 @@ class pfs {
      * @returns returns a promise that resolves when all data is flushed
      */
     static async fsync(fd) {
-        // noop
+        const desc = fds[fd];
+        if (!desc) {
+            throw badFileDescriptor();
+        }
+        if (desc.handle.mode === 'exclusive') {
+            await commitWrites(desc.handle);
+        }
     }
     /**
      * Asynchronous fdatasync(2) - synchronize a file's in-core state with storage device.
@@ -18894,7 +19172,7 @@ class pfs {
      * @returns returns a promise that resolves when all data is flushed
      */
     static async fdatasync(fd) {
-        // noop
+        return this.fsync(fd);
     }
     /**
      * Opens a file and returns a writable stream
@@ -18940,16 +19218,12 @@ class WriteStream extends acebase_core_1.SimpleEventEmitter {
         const flag = (typeof options === 'object' && options.flags) || flags_js_1.flags.write;
         const alreadyOpen = typeof options === 'object' && typeof options.fd === 'number';
         const fd = alreadyOpen ? options.fd : await openFile(path, flag);
-        const file = openFiles[fd];
-        if (!file) {
-            throw new Error('File not open');
-        }
-        if (alreadyOpen) {
-            // Read file stat again
-            file.stat = await readFileStat(file);
+        const desc = fds[fd];
+        if (!desc) {
+            throw badFileDescriptor();
         }
         const start = typeof options === 'object' ? options.start : undefined;
-        const position = typeof start === 'number' ? start : flag.includes('a') ? file.stat.size : 0;
+        const position = typeof start === 'number' ? start : flag.includes('a') ? (await currentStat(desc.handle)).size : 0;
         this.state.fd = fd;
         this.state.position = position;
         this.state.fileState = 'open';
@@ -19048,756 +19322,860 @@ class WriteStream extends acebase_core_1.SimpleEventEmitter {
     }
 }
 let lastFd = 0;
-const openFiles = {};
-/**
- * Inserts or updates a key/key pair
- * @param store Object store to insert/update key/value pair into
- * @param key
- * @param value
- * @returns
- */
-const set = (store, key, value) => {
-    return new Promise((resolve, reject) => {
-        const req = store.put(value, key);
-        req.onsuccess = () => resolve();
-        req.onerror = reject;
-    });
-};
-/**
- * Deletes a key/value pair
- * @param store Object store to remove key/value pair from
- * @param key
- * @returns
- */
-const remove = (store, key) => {
-    return new Promise((resolve, reject) => {
-        const req = store.delete(key);
-        req.onsuccess = resolve;
-        req.onerror = reject;
-    });
-};
-/**
- * Gets te value of a key
- * @param store Object store
- * @param key
- * @returns
- */
-const get = (store, key) => {
-    return new Promise((resolve, reject) => {
-        const req = store.get(key);
-        req.onsuccess = () => {
-            resolve(req.result);
-        };
-        req.onerror = reject;
-    });
-};
-const getDbName = (path) => {
-    return 'file:' + path; //.replace(/^\.\//, '');
-};
-const openFile = async (path, flags) => {
-    return new Promise((resolve, reject) => {
-        const dbName = getDbName(path);
-        const request = indexedDB.open(dbName, 1);
-        request.onupgradeneeded = async () => {
-            // db created
-            const db = request.result;
-            // Create stat store
-            // const store =
-            db.createObjectStore('stat');
-            // const now = new Date();
-            // await writeFileStat(null, { birthtime: now, ctime: now, mtime: now, atime: now, size: 0, blocks: 0, blksize: 4096 }); // Use 4KB blocks
-            // Create data store
-            db.createObjectStore('data');
-        };
-        request.onsuccess = async () => {
-            // db created / opened
-            const db = request.result;
-            // const tx = db.transaction('stat', 'readwrite');
-            // const store = tx.objectStore('stat');
-            const fd = ++lastFd;
-            const cache = new acebase_core_1.SimpleCache({ cloneValues: false, maxEntries: MAX_CACHE_ENTRIES });
-            const uncommitted = {
-                blocks: new Map(),
-                stat: {},
-            };
-            const file = openFiles[fd] = { db, path, position: 0, stat: null, cache, uncommitted, committing: new Map(), pending: new Set() };
-            // Read file stat
-            file.stat = await readFileStat(file);
-            if (file.stat.birthtime === null) {
-                // Create new file stats
-                const now = new Date();
-                await writeFileStat(file, { birthtime: now, ctime: now, mtime: now, atime: now, size: 0, blocks: 0, blksize: BLOCK_SIZE }, true); // Use 4KB blocks
-            }
-            else {
-                // Update access time
-                await writeFileStat(file, { atime: new Date() }, true);
-                file.position = flags.includes('a') ? file.stat.size : 0; // If appending, set position to end of file
-            }
-            // await commitTransaction(tx);
-            resolve(fd);
-        };
-        request.onerror = event => reject(event.target);
-    });
-};
-const badFileDescriptor = () => {
-    const err = new Error('File not open: bad file descriptor');
-    err.code = 'EBADF';
+const fds = {};
+/** Open files in this context, by file id */
+const handles = new Map();
+/** Files being opened in this context, by file id */
+const opening = new Map();
+/** Files being closed in this context, resolve once their lock has been released */
+const closing = new Map();
+const fsError = (code, message) => {
+    const err = new Error(`${code}: ${message}`);
+    err.code = code;
     return err;
 };
+const badFileDescriptor = () => fsError('EBADF', 'bad file descriptor');
+const normalizePath = (path) => {
+    const parts = [];
+    for (const part of path.replace(/\\/g, '/').split('/')) {
+        if (part === '' || part === '.') {
+            continue;
+        }
+        if (part === '..') {
+            parts.pop();
+            continue;
+        }
+        parts.push(part);
+    }
+    return parts.join('/');
+};
+// IndexedDB helpers
+const requestResult = (req) => {
+    return new Promise((resolve, reject) => {
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error);
+    });
+};
+/**
+ * Returns a promise that resolves when the transaction completed, and rejects if it failed or was aborted
+ */
+const transactionDone = (tx) => {
+    return new Promise((resolve, reject) => {
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+        tx.onabort = () => { var _a; return reject((_a = tx.error) !== null && _a !== void 0 ? _a : new Error('Transaction aborted')); };
+    });
+};
+/**
+ * Commits the transaction (if supported) and waits until it completed. Do not add requests to the transaction after calling this.
+ */
+const commitTransaction = async (tx, done = transactionDone(tx)) => {
+    var _a;
+    (_a = tx.commit) === null || _a === void 0 ? void 0 : _a.call(tx);
+    await done;
+};
+const openDatabase = (name, upgrade) => {
+    return new Promise((resolve, reject) => {
+        const req = indexedDB.open(name, 1);
+        req.onupgradeneeded = () => upgrade(req.result);
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error);
+        req.onblocked = () => reject(fsError('EBUSY', `opening "${name}" is blocked`));
+    });
+};
+// Directory
+let directoryDb;
+const getDirectory = () => {
+    if (!directoryDb) {
+        directoryDb = openDatabase(DIRECTORY_DB_NAME, db => {
+            db.createObjectStore('files');
+            db.createObjectStore('orphans');
+        });
+        // Remove storage of files that were removed or replaced earlier, but could not be deleted at that time
+        directoryDb.then(() => collectOrphans()).catch(err => console.error('Error removing orphaned files:', err));
+    }
+    return directoryDb;
+};
+/**
+ * Looks up the file id for given path, creating the file if it does not exist and flag allows it
+ */
+const directoryOpen = async (path, flag) => {
+    const db = await getDirectory();
+    const tx = db.transaction('files', 'readwrite');
+    const done = transactionDone(tx);
+    const store = tx.objectStore('files');
+    let entry = await requestResult(store.get(path));
+    if (!entry && flag.startsWith('r')) {
+        tx.abort();
+        done.catch(() => { });
+        throw fsError('ENOENT', `no such file or directory, open '${path}'`);
+    }
+    if (entry && flag.includes('x')) {
+        tx.abort();
+        done.catch(() => { });
+        throw fsError('EEXIST', `file already exists, open '${path}'`);
+    }
+    if (!entry) {
+        entry = { id: acebase_core_1.ID.generate() };
+        store.put(entry, path);
+    }
+    await commitTransaction(tx, done);
+    return entry.id;
+};
+/**
+ * Removes the file at given path from the directory, and marks it as orphan so its storage will be deleted once it is not used anymore
+ */
+const directoryRemove = async (path) => {
+    const db = await getDirectory();
+    const tx = db.transaction(['files', 'orphans'], 'readwrite');
+    const done = transactionDone(tx);
+    const files = tx.objectStore('files');
+    const entry = await requestResult(files.get(path));
+    if (!entry) {
+        tx.abort();
+        done.catch(() => { });
+        throw fsError('ENOENT', `no such file or directory, unlink '${path}'`);
+    }
+    files.delete(path);
+    tx.objectStore('orphans').put(true, entry.id);
+    await commitTransaction(tx, done);
+    return entry.id;
+};
+/**
+ * Moves a file in the directory, returns the id of the file that was replaced (if any)
+ */
+const directoryRename = async (oldPath, newPath) => {
+    var _a;
+    const db = await getDirectory();
+    const tx = db.transaction(['files', 'orphans'], 'readwrite');
+    const done = transactionDone(tx);
+    const files = tx.objectStore('files');
+    const [entry, replaced] = await Promise.all([
+        requestResult(files.get(oldPath)),
+        requestResult(files.get(newPath)),
+    ]);
+    if (!entry) {
+        tx.abort();
+        done.catch(() => { });
+        throw fsError('ENOENT', `no such file or directory, rename '${oldPath}' -> '${newPath}'`);
+    }
+    if (oldPath === newPath) {
+        await commitTransaction(tx, done);
+        return null;
+    }
+    files.put(entry, newPath);
+    files.delete(oldPath);
+    if (replaced) {
+        tx.objectStore('orphans').put(true, replaced.id);
+    }
+    await commitTransaction(tx, done);
+    return (_a = replaced === null || replaced === void 0 ? void 0 : replaced.id) !== null && _a !== void 0 ? _a : null;
+};
+const directoryKeys = async (prefix) => {
+    const db = await getDirectory();
+    const tx = db.transaction('files', 'readonly');
+    const range = prefix ? IDBKeyRange.bound(prefix, prefix + '￿') : undefined;
+    return await requestResult(tx.objectStore('files').getAllKeys(range));
+};
+const exists = async (path) => {
+    path = normalizePath(path);
+    if (path === '') {
+        return true;
+    }
+    const db = await getDirectory();
+    const tx = db.transaction('files', 'readonly');
+    const store = tx.objectStore('files');
+    const [fileCount, dirCount] = await Promise.all([
+        requestResult(store.count(path)),
+        requestResult(store.count(IDBKeyRange.bound(path + '/', path + '/￿'))),
+    ]);
+    return fileCount > 0 || dirCount > 0;
+};
+const listDirEntries = async (path) => {
+    path = normalizePath(path);
+    const prefix = path ? `${path}/` : '';
+    const keys = await directoryKeys(prefix);
+    const entries = [];
+    for (const key of keys) {
+        const name = key.slice(prefix.length);
+        if (name.includes('/')) {
+            const dirName = name.slice(0, name.indexOf('/'));
+            entries.find(e => e.name === dirName) || entries.push({ name: dirName, isFile: () => false, isDirectory: () => true });
+        }
+        else {
+            entries.push({ name, isFile: () => true, isDirectory: () => false });
+        }
+    }
+    return entries;
+};
+/**
+ * Deletes the storage of an orphaned file, unless it is still open in this context (it will be deleted when closed).
+ * If other contexts still have it open, IndexedDB postpones the deletion until they closed it.
+ */
+const deleteFileStorage = (id) => {
+    if (handles.has(id) || opening.has(id)) {
+        return;
+    }
+    const req = indexedDB.deleteDatabase(FILE_DB_PREFIX + id);
+    req.onsuccess = async () => {
+        try {
+            const db = await getDirectory();
+            const tx = db.transaction('orphans', 'readwrite');
+            tx.objectStore('orphans').delete(id);
+            await commitTransaction(tx);
+        }
+        catch (err) {
+            console.error(`Error removing orphan ${id}:`, err);
+        }
+    };
+    req.onerror = () => console.error(`Error deleting storage of removed file ${id}:`, req.error);
+};
+const isOrphan = async (id) => {
+    const db = await getDirectory();
+    const tx = db.transaction('orphans', 'readonly');
+    return (await requestResult(tx.objectStore('orphans').count(id))) > 0;
+};
+const collectOrphans = async () => {
+    const db = await getDirectory();
+    const tx = db.transaction('orphans', 'readonly');
+    const ids = await requestResult(tx.objectStore('orphans').getAllKeys());
+    ids.forEach(id => deleteFileStorage(id));
+};
+const removeFile = async (path) => {
+    const id = await directoryRemove(normalizePath(path));
+    deleteFileStorage(id);
+};
+const rename = async (oldPath, newPath) => {
+    const replacedId = await directoryRename(normalizePath(oldPath), normalizePath(newPath));
+    if (replacedId) {
+        deleteFileStorage(replacedId);
+    }
+};
+// Sharing files with other contexts
+const webLocks = typeof navigator !== 'undefined' ? navigator.locks : undefined;
+let channel;
+const getChannel = () => {
+    if (!channel) {
+        channel = new BroadcastChannel(CHANNEL_NAME);
+        channel.onmessage = (event) => {
+            var _a;
+            const message = event.data;
+            if ((message === null || message === void 0 ? void 0 : message.type) === 'share') {
+                // Another context opened a file we have open exclusively
+                const handle = (_a = handles.get(message.id)) !== null && _a !== void 0 ? _a : exclusiveOpening.get(message.id);
+                handle && switchToShared(handle);
+            }
+        };
+    }
+    return channel;
+};
+/** Handles that got an exclusive lock, but are not done opening yet */
+const exclusiveOpening = new Map();
+const requestLock = (handle, mode, ifAvailable = false) => {
+    return new Promise((resolve, reject) => {
+        handle.lockReleased = webLocks.request(LOCK_PREFIX + handle.id, { mode, ifAvailable }, lock => {
+            if (!lock) {
+                resolve(false);
+                return;
+            }
+            const held = new Promise(release => { handle.releaseLock = release; });
+            resolve(true);
+            return held;
+        }).catch(err => {
+            reject(err);
+        });
+    });
+};
+/**
+ * Determines whether the file can be used exclusively (with cache), or has to be shared with other contexts
+ */
+const acquireAccess = async (handle) => {
+    if (!webLocks || typeof BroadcastChannel === 'undefined') {
+        handle.mode = 'shared';
+        return;
+    }
+    getChannel();
+    exclusiveOpening.set(handle.id, handle);
+    const exclusive = await requestLock(handle, 'exclusive', true);
+    if (exclusive) {
+        // We're the only context that has the file open. (exclusiveOpening is cleared once the handle is open,
+        // a share request received before that time switches it to shared mode)
+        return;
+    }
+    exclusiveOpening.delete(handle.id);
+    // Another context has the file open. Ask it to share the file, and wait until we get a shared lock.
+    // A context that has the file open exclusively only releases its lock after committing pending writes and
+    // switching to shared mode, so all data is in the db once we get our shared lock.
+    handle.mode = 'shared';
+    getChannel().postMessage({ type: 'share', id: handle.id });
+    const warning = setTimeout(() => {
+        console.warn(`Waiting for another tab or worker to share file "${handle.path}"`);
+    }, SHARE_WAIT_WARNING);
+    try {
+        await requestLock(handle, 'shared');
+    }
+    finally {
+        clearTimeout(warning);
+    }
+};
+const switchToShared = (handle) => {
+    if (handle.mode !== 'exclusive' || handle.switching) {
+        return;
+    }
+    DEBUG_MODE && console.warn(`${handle.path}: switching to shared mode`);
+    handle.switching = (async () => {
+        // Let operations in progress finish, new operations wait until switching is done
+        await Promise.allSettled([...handle.pending]);
+        clearTimeout(handle.uncommitted.timeout);
+        await commitWrites(handle);
+        handle.cache = createCache();
+        handle.mode = 'shared';
+        // Request a shared lock before releasing our exclusive lock, so we're queued together with the requesting context
+        const releaseExclusive = handle.releaseLock;
+        const shared = requestLock(handle, 'shared');
+        releaseExclusive();
+        await shared;
+    })().finally(() => {
+        handle.switching = null;
+    });
+};
+// Opening and closing files
+const createCache = () => new acebase_core_1.SimpleCache({ cloneValues: false, maxEntries: MAX_CACHE_ENTRIES });
+const initStat = async (handle) => {
+    const tx = handle.db.transaction('stat', 'readwrite');
+    const done = transactionDone(tx);
+    const store = tx.objectStore('stat');
+    const stat = await readStat(store);
+    if (stat.birthtime === null) {
+        // New file
+        const now = new Date();
+        Object.assign(stat, { birthtime: now, ctime: now, mtime: now, atime: now, size: 0, blocks: 0, blksize: BLOCK_SIZE });
+        for (const key of Object.keys(stat)) {
+            store.put(stat[key], key);
+        }
+    }
+    await commitTransaction(tx, done);
+    return stat;
+};
+const readStat = async (store) => {
+    const stat = { size: 0, blksize: 0, blocks: 0, birthtime: null, ctime: null, mtime: null, atime: null };
+    await Promise.all(Object.keys(stat).map(async (key) => {
+        const val = await requestResult(store.get(key));
+        if (typeof val !== 'undefined') {
+            stat[key] = val;
+        }
+    }));
+    return stat;
+};
+/**
+ * Gets the current file stats: from memory in exclusive mode, from the db in shared mode
+ */
+const currentStat = async (handle) => {
+    if (handle.mode === 'exclusive') {
+        return Object.assign({}, handle.stat);
+    }
+    const tx = handle.db.transaction('stat', 'readonly');
+    return await readStat(tx.objectStore('stat'));
+};
+const getHandle = async (id, path) => {
+    const existing = handles.get(id);
+    if (existing) {
+        return existing;
+    }
+    const pendingOpen = opening.get(id);
+    if (pendingOpen) {
+        return pendingOpen;
+    }
+    const promise = (async () => {
+        // If the file is being closed in this context, wait for it to release its lock
+        await closing.get(id);
+        const db = await openDatabase(FILE_DB_PREFIX + id, db => {
+            db.createObjectStore('stat');
+            db.createObjectStore('data');
+        });
+        const handle = {
+            id, path, db, refs: 0, mode: 'exclusive', stat: null, cache: createCache(),
+            uncommitted: { blocks: new Map(), stat: {} }, committing: new Map(), pending: new Set(),
+            switching: null, releaseLock: () => { }, lockReleased: Promise.resolve(),
+        };
+        try {
+            await acquireAccess(handle);
+            handle.stat = await initStat(handle);
+        }
+        catch (err) {
+            exclusiveOpening.delete(id);
+            handle.releaseLock();
+            db.close();
+            throw err;
+        }
+        handles.set(id, handle);
+        exclusiveOpening.delete(id);
+        return handle;
+    })();
+    opening.set(id, promise);
+    try {
+        return await promise;
+    }
+    finally {
+        opening.delete(id);
+    }
+};
+const openFile = async (path, flag = flags_js_1.flags.read) => {
+    const id = await directoryOpen(normalizePath(path), flag);
+    const handle = await getHandle(id, path);
+    handle.refs++;
+    const fd = ++lastFd;
+    fds[fd] = { handle, position: 0 };
+    try {
+        if (flag.startsWith('w')) {
+            await truncate(fd, 0);
+        }
+        else if (flag.startsWith('a')) {
+            fds[fd].position = (await currentStat(handle)).size;
+        }
+    }
+    catch (err) {
+        await closeFile(fd);
+        throw err;
+    }
+    return fd;
+};
+const closeFile = async (fd) => {
+    const desc = fds[fd];
+    if (!desc) {
+        throw badFileDescriptor();
+    }
+    // Remove fd first, so new operations on it fail. Operations in progress are allowed to finish (like Node.js)
+    delete fds[fd];
+    const { handle } = desc;
+    handle.refs--;
+    if (handle.refs > 0) {
+        return;
+    }
+    // Last file descriptor of this file was closed
+    while (handle.pending.size > 0) {
+        await Promise.allSettled([...handle.pending]);
+    }
+    await handle.switching;
+    if (handle.mode === 'exclusive') {
+        clearTimeout(handle.uncommitted.timeout);
+        await commitWrites(handle);
+    }
+    if (handle.refs > 0) {
+        // File was opened again in the meantime
+        return;
+    }
+    DEBUG_MODE && console.warn(`${handle.path} closing`);
+    handles.delete(handle.id);
+    handle.db.close();
+    handle.releaseLock();
+    const released = handle.lockReleased.catch(() => { });
+    closing.set(handle.id, released);
+    released.then(() => {
+        if (closing.get(handle.id) === released) {
+            closing.delete(handle.id);
+        }
+    });
+    // Delete its storage if the file was removed or replaced while it was open
+    if (await isOrphan(handle.id)) {
+        deleteFileStorage(handle.id);
+    }
+};
+const stat = async (path) => {
+    const fd = await openFile(path, flags_js_1.flags.read);
+    try {
+        return await currentStat(fds[fd].handle);
+    }
+    finally {
+        await closeFile(fd);
+    }
+};
+// Commit pending writes when the page is hidden or unloaded (best effort, the page might be killed)
+if (typeof globalThis.addEventListener === 'function') {
+    globalThis.addEventListener('pagehide', () => {
+        handles.forEach(handle => {
+            if (handle.mode === 'exclusive') {
+                commitWrites(handle).catch(() => { });
+            }
+        });
+    });
+}
+// Reading and writing
 /**
  * Runs a read, write or truncate operation on an open file, keeping track of it so closeFile can wait for it to finish.
  * (Node.js completes operations that are already in progress when a file is closed)
  */
 const tracked = (fd, operation) => {
-    const file = openFiles[fd];
-    if (!file) {
+    const desc = fds[fd];
+    if (!desc) {
         return Promise.reject(badFileDescriptor());
     }
-    const promise = operation();
-    file.pending.add(promise);
-    const done = () => { file.pending.delete(promise); };
+    const { handle } = desc;
+    const promise = handle.switching
+        ? handle.switching.then(() => operation(desc))
+        : operation(desc);
+    handle.pending.add(promise);
+    const done = () => { handle.pending.delete(promise); };
     promise.then(done, done);
     return promise;
 };
-const closeFile = async (fd) => {
-    const file = openFiles[fd];
-    if (!file) {
-        throw badFileDescriptor();
-    }
-    // Remove from open files first, so new operations on fd fail. Then wait for pending operations to finish
-    delete openFiles[fd];
-    while (file.pending.size > 0) {
-        await Promise.allSettled([...file.pending]);
-    }
-    if (USE_CACHE) {
-        clearTimeout(file.uncommitted.timeout);
-        await commitWrites(file);
-    }
-    DEBUG_MODE && console.warn(`${file.path} closing`);
-    file.db.close();
-};
-const removeFile = async (path) => {
-    // Delete db
-    return new Promise(async (resolve, reject) => {
-        const dbName = getDbName(path);
-        if (indexedDB.databases) {
-            // indexedDB.databases() requires Safari 14+ (iOS / MacOS 14+), Chrome 71+ (-> Android 5+), Egde 79+, No Firefox support
-            // indexedDB.deleteDatabase does not throw an error if database does not exist
-            // We can emulate real fs behaviour, throwing ENOENT if the file does not exist
-            const dbs = await indexedDB.databases();
-            if (!dbs.find(db => db.name === dbName)) {
-                const err = new Error('File not found');
-                err.code = 'ENOENT';
-                return reject(err);
-            }
-        }
-        const request = indexedDB.deleteDatabase(dbName);
-        // The blocked event fires if connections are still open (or closing: db.close() waits for pending
-        // transactions to finish). Deletion continues once they are closed, so wait for that to happen.
-        let blockedTimeout;
-        request.onblocked = () => {
-            blockedTimeout = setTimeout(() => {
-                const err = new Error(`Deletion of db "${dbName}" is blocked because it is still open`);
-                err.code = 'EBUSY';
-                reject(err);
-            }, REMOVE_BLOCKED_TIMEOUT);
-        };
-        request.onsuccess = () => { clearTimeout(blockedTimeout); resolve(); };
-        request.onerror = event => { clearTimeout(blockedTimeout); reject(event.target); };
-    });
-};
-const listDirEntries = async (path) => {
-    var _a, _b;
-    const dbs = (_b = await ((_a = indexedDB.databases) === null || _a === void 0 ? void 0 : _a.call(indexedDB))) !== null && _b !== void 0 ? _b : [];
-    const prefix = `file:${path.replace(/\/+$/, '')}/`;
-    const entries = [];
-    dbs.forEach(db => {
-        if (!db.name.startsWith(prefix)) {
-            return;
-        } // Skip
-        const name = db.name.slice(prefix.length);
-        if (name.includes('/')) {
-            // add directory entry
-            const dirName = name.slice(0, name.indexOf('/'));
-            entries.find(e => e.name === dirName) || entries.push({ name: dirName, isFile: () => false, isDirectory: () => true });
-        }
-        else {
-            // add file entry
-            entries.push({ name, isFile: () => true, isDirectory: () => false });
-        }
-        return name;
-    });
-    return entries;
-};
-const lockBlocks = (file, from, to, shared) => {
-    // Lock the blocks we'll be reading/writing.
-    // All lock requests must be queued synchronously (no await in between), so that overlapping
-    // reads/writes are granted in the order they were issued, just like Node.js fs does in practice.
-    // Requesting them one by one with await allows a later write to overtake an earlier one on some blocks.
-    const requests = [];
-    for (let i = from; i <= to; i++) {
-        requests.push(thread_safe_js_1.ThreadSafe2.lock(`${file.db.name}-block${i}`, shared));
-    }
-    return Promise.all(requests);
-};
-/**
- * Writes to an open file
- * @param fd file descriptor
- * @param buffer buffer to write to the file
- * @param offset start byte of the buffer to read from, default is 0
- * @param length amount of bytes to write, default is buffer.byteLength-offset
- * @param position offset from the beginning of the file where this data should be written. If typeof position !== 'number', the data will be written at the current position
- * @returns returns a Promise that resolves with an object containing the amount of bytes written and reference to the used buffer source
- */
-const writeOperation = async (fd, buffer, offset, length, position) => {
-    const file = openFiles[fd];
-    if (!file) {
-        throw badFileDescriptor();
-    }
-    const updatePosition = position === null || position === -1;
-    if (updatePosition) {
+const write = (fd, buffer, offset, length, position) => tracked(fd, desc => {
+    if (position === null || position === -1) {
         // Reserve the range synchronously, so concurrent writes without position don't overwrite each other
-        position = file.position;
-        file.position += length;
+        position = desc.position;
+        desc.position += length;
     }
-    DEBUG_MODE && console.warn(`File ${file.db.name}: Writing ${length} bytes at position ${position}`);
-    // What blocks are being written to?
-    const start = getBlockAndOffset(file.stat.blksize, position);
-    const end = getBlockAndOffset(file.stat.blksize, position + length);
-    if (end.offset === 0) {
-        end.block--;
-        end.offset = file.stat.blksize;
-    }
-    // const blockLocks: Array<ThreadSafeLock2> = USE_CACHE
-    //     ? await lockBlocks(file, start.block, end.block, false)
-    //     : [];
-    const blockLocks = await lockBlocks(file, start.block, end.block, false);
-    // Create transaction
-    // const tx = file.db.transaction(['data','stat'], 'readwrite');
-    // const dataStore = tx.objectStore('data');
-    // Fetch blocks and modify data
-    const blocks = await loadBlocks(file, start.block, end.block, true);
-    let bytesWritten = 0;
-    for (let blockNr = start.block; blockNr <= end.block; blockNr++) {
-        const block = new Uint8Array(blocks[blockNr]);
-        const length = file.stat.blksize - (blockNr === start.block ? start.offset : 0) - (blockNr === end.block ? file.stat.blksize - end.offset : 0);
-        const data = new Uint8Array(buffer.buffer, buffer.byteOffset + offset + bytesWritten, length);
-        block.set(data, blockNr === start.block ? start.offset : 0);
-        bytesWritten += length;
-    }
-    // Write data back to the db
-    const sizeChanged = await writeBlocks(file, blocks);
-    // Update file stats
-    // const statStore = tx.objectStore('stat');
-    const statUpdates = { mtime: new Date() };
-    if (position + length > file.stat.size) {
-        // Update stats
-        statUpdates.blocks = end.block + 1;
-        statUpdates.size = position + bytesWritten; //length;
-        DEBUG_MODE && console.warn(`File ${file.db.name} size changed to ${file.stat.blocks} blocks, last block written to is ${end.block}`);
-    }
-    // Write new file stats
-    await writeFileStat(file, statUpdates);
-    // await commitTransaction(tx);
-    // Release locks
-    blockLocks.forEach(lock => lock.release());
-    return { bytesWritten, buffer };
-};
-const commitTransaction = async (tx) => {
-    var _a;
-    const txCompleted = new Promise((resolve, reject) => {
-        tx.oncomplete = resolve;
-        tx.onerror = reject;
-    });
-    // Commit if available
-    (_a = tx.commit) === null || _a === void 0 ? void 0 : _a.call(tx);
-    await txCompleted;
-};
-const truncateOperation = async (fd, len) => {
-    const file = openFiles[fd];
-    if (!file) {
-        throw badFileDescriptor();
-    }
-    file.stat = await readFileStat(file);
-    if (file.stat.size === len) {
-        // Filesize stays as it is
-        return;
-    }
-    const { blksize } = file.stat;
-    const lastBlock = (size) => size === 0 ? -1 : Math.floor((size - 1) / blksize);
-    const statUpdates = { size: len, mtime: new Date() };
-    if (file.stat.size < len) {
-        // File grows. Lock and add missing blocks. Each block must get its own ArrayBuffer, because
-        // blocks are cached and modified in place: sharing one empty buffer causes all new blocks to alias.
-        // Existing blocks (eg written by a concurrent write beyond the current size) are kept as they are.
-        const from = lastBlock(file.stat.size) + 1;
-        const to = lastBlock(len);
-        if (from <= to) {
-            const blockLocks = await lockBlocks(file, from, to, false);
-            try {
-                const blocks = await loadBlocks(file, from, to, true);
-                await writeBlocks(file, blocks);
-            }
-            finally {
-                blockLocks.forEach(lock => lock.release());
-            }
-        }
-        statUpdates.blocks = Math.max(file.stat.blocks, to + 1);
-    }
-    else {
-        // File shrinks. Lock affected blocks, commit pending writes so all blocks are in the db,
-        // then remove blocks beyond the new size and zero the tail of the new last block.
-        const from = lastBlock(len) + 1; // first block to remove
-        const partial = len % blksize !== 0 ? lastBlock(len) : -1; // block to zero partially
-        const lockFrom = partial >= 0 ? partial : from;
-        const lockTo = Math.max(lastBlock(file.stat.size), file.stat.blocks - 1, lockFrom);
-        const blockLocks = await lockBlocks(file, lockFrom, lockTo, false);
-        try {
-            if (USE_CACHE) {
-                await commitWrites(file);
-                for (let nr = lockFrom; nr <= lockTo; nr++) {
-                    file.cache.remove(nr);
-                }
-            }
-            DEBUG_MODE && console.warn(`truncate: file shrinks, removing blocks ${from} to ${lockTo}`);
-            const tx = file.db.transaction('data', 'readwrite');
-            const store = tx.objectStore('data');
-            if (partial >= 0) {
-                const buffer = await get(store, partial);
-                if (buffer) {
-                    new Uint8Array(buffer, len % blksize).fill(0);
-                    await set(store, partial, buffer);
-                }
-            }
-            await new Promise((resolve, reject) => {
-                const req = store.delete(IDBKeyRange.lowerBound(from));
-                req.onsuccess = () => resolve();
-                req.onerror = reject;
-            });
-            await commitTransaction(tx);
-            statUpdates.blocks = from;
-        }
-        finally {
-            blockLocks.forEach(lock => lock.release());
-        }
-    }
-    DEBUG_MODE && console.warn(`truncated file ${file.db.name} to ${len} bytes`);
-    // Update stat
-    await writeFileStat(file, statUpdates);
-};
-/**
- * Reads from an open file
- * @param fd file descriptor
- * @param buffer the buffer that the data will be written to
- * @param offset the offset in the buffer to start writing at
- * @param length an integer specifying the number of bytes to read
- * @param position specifying where to begin reading from in the file. If position is null, data will be read from the current file position, and the file position will be updated. If position is an integer, the file position will remain unchanged.
- * @returns returns a promise that resolves with the amount of bytes read and a reference to the buffer that was written to
- */
-const readOperation = async (fd, buffer, offset, length, position) => {
-    const file = openFiles[fd];
-    if (!file) {
-        throw badFileDescriptor();
-    }
+    return desc.handle.mode === 'shared'
+        ? sharedWrite(desc.handle, buffer, offset, length, position)
+        : exclusiveWrite(desc.handle, buffer, offset, length, position);
+});
+const read = (fd, buffer, offset, length, position) => tracked(fd, async (desc) => {
     const updatePosition = position === null || position === -1;
     if (updatePosition) {
-        position = file.position;
+        position = desc.position;
     }
-    // What blocks are being read from?
-    const start = getBlockAndOffset(file.stat.blksize, position);
-    const end = getBlockAndOffset(file.stat.blksize, position + length);
-    if (end.offset === 0) {
-        end.block--;
-        end.offset = file.stat.blksize;
-    }
-    // const blockLocks: Array<ThreadSafeLock2> = USE_CACHE
-    //     ? await lockBlocks(file, start.block, end.block, true)
-    //     : [];
-    const blockLocks = await lockBlocks(file, start.block, end.block, true);
-    // Create transaction
-    // const tx = file.db.transaction(['data','stat'], 'readonly');
-    file.stat = await readFileStat(file); //, tx.objectStore('stat')
-    // const store = tx.objectStore('data');
-    // Fetch blocks
-    const blocks = await loadBlocks(file, start.block, end.block, false);
-    // await commitTransaction(tx);
-    // Copy read data to buffer. Must be done before releasing the locks, because cached
-    // blocks are shared ArrayBuffers that are modified in place by writes
-    const maxBytes = Math.max(0, Math.min(length, file.stat.size - position));
-    let bytesRead = 0;
-    const target = new Uint8Array(buffer.buffer, buffer.byteOffset + offset, maxBytes);
-    for (let blockNr = start.block; blocks[blockNr] && blockNr <= end.block && bytesRead < maxBytes; blockNr++) {
-        const blockLength = file.stat.blksize - (blockNr === start.block ? start.offset : 0) - (blockNr === end.block ? file.stat.blksize - end.offset : 0);
-        const length = Math.min(blockLength, maxBytes - bytesRead);
-        const data = new Uint8Array(blocks[blockNr], blockNr === start.block ? start.offset : 0, length);
-        target.set(data, bytesRead);
-        bytesRead += length;
-    }
-    // Release locks
-    blockLocks.forEach(lock => lock.release());
+    const result = desc.handle.mode === 'shared'
+        ? await sharedRead(desc.handle, buffer, offset, length, position)
+        : await exclusiveRead(desc.handle, buffer, offset, length, position);
     if (updatePosition) {
-        file.position += bytesRead;
+        desc.position += result.bytesRead;
     }
-    return { bytesRead, buffer };
-};
-const write = (fd, buffer, offset, length, position) => tracked(fd, () => writeOperation(fd, buffer, offset, length, position));
-const read = (fd, buffer, offset, length, position) => tracked(fd, () => readOperation(fd, buffer, offset, length, position));
-const truncate = (fd, len) => tracked(fd, () => truncateOperation(fd, len));
+    return result;
+});
+const truncate = (fd, len) => tracked(fd, desc => {
+    return desc.handle.mode === 'shared'
+        ? sharedTruncate(desc.handle, len)
+        : exclusiveTruncate(desc.handle, len);
+});
 const getBlockAndOffset = (blockSize, position) => {
     const offset = position % blockSize;
     const block = (position - offset) / blockSize;
-    return { block: block, offset };
+    return { block, offset };
 };
-const displayArrayBuffer = (buffer) => {
-    const len = Math.min(200, buffer.byteLength);
-    const typedArray = new Uint8Array(buffer);
-    const arr = new Array(len);
-    for (let i = 0; i < len; i++) {
-        arr[i] = typedArray[i];
+/** Returns the start and end block (and offsets) of a range */
+const getBlockRange = (blockSize, position, length) => {
+    const start = getBlockAndOffset(blockSize, position);
+    const end = getBlockAndOffset(blockSize, position + length);
+    if (end.offset === 0) {
+        end.block--;
+        end.offset = blockSize;
     }
-    return '[' + arr.join(',') + (len < buffer.byteLength ? ',..' : '') + ']';
+    return { start, end };
 };
-const loadBlocks = async (file, start, end, addMissingBlocks = false) => {
-    const blocks = {};
-    const lookupLocks = new Map();
-    const releaseLookupLock = (blockNr) => {
-        const lock = lookupLocks.get(blockNr);
-        lock.release();
-        lookupLocks.delete(blockNr);
-    };
-    if (USE_CACHE) {
-        // Prevent multiple simultanious db lookups for uncached items later on
-        for (let i = start; i <= end; i++) {
-            const lock = await thread_safe_js_1.ThreadSafe2.lock(`${file.path}-lookup-${i}`, false);
-            lookupLocks.set(i, lock);
+/** Index of the last block for given file size, -1 for an empty file */
+const lastBlockNr = (blockSize, size) => size === 0 ? -1 : Math.floor((size - 1) / blockSize);
+const lockBlocks = (handle, from, to, shared) => {
+    // Lock the blocks we'll be reading/writing.
+    // All lock requests must be queued synchronously (no await in between), so that overlapping
+    // reads/writes are granted in the order they were issued, just like Node.js fs does in practice.
+    const requests = [];
+    for (let i = from; i <= to; i++) {
+        requests.push(thread_safe_js_1.ThreadSafe2.lock(`${handle.db.name}-block${i}`, shared));
+    }
+    return Promise.all(requests);
+};
+/** Copies data from the source buffer into the blocks */
+const writeToBlocks = (blocks, blockSize, start, end, buffer, offset) => {
+    let bytesWritten = 0;
+    for (let blockNr = start.block; blockNr <= end.block; blockNr++) {
+        const length = blockSize - (blockNr === start.block ? start.offset : 0) - (blockNr === end.block ? blockSize - end.offset : 0);
+        const data = new Uint8Array(buffer.buffer, buffer.byteOffset + offset + bytesWritten, length);
+        new Uint8Array(blocks[blockNr]).set(data, blockNr === start.block ? start.offset : 0);
+        bytesWritten += length;
+    }
+    return bytesWritten;
+};
+/** Copies data from the blocks into the target buffer. Missing blocks are read as zeroes */
+const readFromBlocks = (blocks, blockSize, start, buffer, offset, length) => {
+    const target = new Uint8Array(buffer.buffer, buffer.byteOffset + offset, length);
+    let bytesRead = 0;
+    for (let blockNr = start.block; bytesRead < length; blockNr++) {
+        const blockOffset = blockNr === start.block ? start.offset : 0;
+        const n = Math.min(blockSize - blockOffset, length - bytesRead);
+        if (blocks[blockNr]) {
+            target.set(new Uint8Array(blocks[blockNr], blockOffset, n), bytesRead);
         }
+        else {
+            target.fill(0, bytesRead, bytesRead + n);
+        }
+        bytesRead += n;
     }
-    if (USE_CACHE) {
+    return bytesRead;
+};
+// Shared mode: every operation is a single IndexedDB transaction
+const sharedWrite = async (handle, buffer, offset, length, position) => {
+    const { blksize } = handle.stat;
+    const { start, end } = getBlockRange(blksize, position, length);
+    const blockLocks = await lockBlocks(handle, start.block, end.block, false);
+    try {
+        const tx = handle.db.transaction(['data', 'stat'], 'readwrite');
+        const done = transactionDone(tx);
+        const dataStore = tx.objectStore('data'), statStore = tx.objectStore('stat');
+        const blockNrs = Array.from({ length: end.block - start.block + 1 }, (_, i) => start.block + i);
+        const [size, ...loaded] = await Promise.all([
+            requestResult(statStore.get('size')),
+            ...blockNrs.map(nr => requestResult(dataStore.get(nr))),
+        ]);
+        const blocks = {};
+        blockNrs.forEach((nr, i) => { var _a; return blocks[nr] = (_a = loaded[i]) !== null && _a !== void 0 ? _a : new ArrayBuffer(blksize); });
+        const bytesWritten = writeToBlocks(blocks, blksize, start, end, buffer, offset);
+        blockNrs.forEach(nr => dataStore.put(blocks[nr], nr));
+        if (position + bytesWritten > (size !== null && size !== void 0 ? size : 0)) {
+            statStore.put(position + bytesWritten, 'size');
+            statStore.put(end.block + 1, 'blocks');
+        }
+        statStore.put(new Date(), 'mtime');
+        await commitTransaction(tx, done);
+        return { bytesWritten, buffer };
+    }
+    finally {
+        blockLocks.forEach(lock => lock.release());
+    }
+};
+const sharedRead = async (handle, buffer, offset, length, position) => {
+    const { blksize } = handle.stat;
+    const { start, end } = getBlockRange(blksize, position, length);
+    const blockLocks = await lockBlocks(handle, start.block, end.block, true);
+    try {
+        const tx = handle.db.transaction(['data', 'stat'], 'readonly');
+        const dataStore = tx.objectStore('data');
+        const blockNrs = Array.from({ length: end.block - start.block + 1 }, (_, i) => start.block + i);
+        const [size, ...loaded] = await Promise.all([
+            requestResult(tx.objectStore('stat').get('size')),
+            ...blockNrs.map(nr => requestResult(dataStore.get(nr))),
+        ]);
+        const blocks = {};
+        blockNrs.forEach((nr, i) => { if (loaded[i]) {
+            blocks[nr] = loaded[i];
+        } });
+        const bytesToRead = Math.max(0, Math.min(length, (size !== null && size !== void 0 ? size : 0) - position));
+        const bytesRead = readFromBlocks(blocks, blksize, start, buffer, offset, bytesToRead);
+        return { bytesRead, buffer };
+    }
+    finally {
+        blockLocks.forEach(lock => lock.release());
+    }
+};
+const sharedTruncate = async (handle, len) => {
+    var _a;
+    const { blksize } = handle.stat;
+    // Lock affected blocks before starting the transaction: a transaction auto-commits if we await something else.
+    // (Block locks only order operations within this context, transactions are atomic across contexts)
+    const { size: currentSize } = await currentStat(handle);
+    const lockFrom = Math.max(0, lastBlockNr(blksize, Math.min(currentSize, len)));
+    const lockTo = Math.max(lockFrom, lastBlockNr(blksize, Math.max(currentSize, len)));
+    const blockLocks = await lockBlocks(handle, lockFrom, lockTo, false);
+    try {
+        const tx = handle.db.transaction(['data', 'stat'], 'readwrite');
+        const done = transactionDone(tx);
+        const dataStore = tx.objectStore('data'), statStore = tx.objectStore('stat');
+        const size = (_a = await requestResult(statStore.get('size'))) !== null && _a !== void 0 ? _a : 0;
+        if (len < size) {
+            // Remove blocks beyond the new size, zero the tail of the new last block
+            const from = lastBlockNr(blksize, len) + 1;
+            if (len % blksize !== 0) {
+                const partial = from - 1;
+                const block = await requestResult(dataStore.get(partial));
+                if (block) {
+                    new Uint8Array(block, len % blksize).fill(0);
+                    dataStore.put(block, partial);
+                }
+            }
+            dataStore.delete(IDBKeyRange.lowerBound(from));
+        }
+        if (len !== size) {
+            // When growing, missing blocks are read as zeroes, no need to add them
+            statStore.put(len, 'size');
+            statStore.put(lastBlockNr(blksize, len) + 1, 'blocks');
+            statStore.put(new Date(), 'mtime');
+        }
+        await commitTransaction(tx, done);
+    }
+    finally {
+        blockLocks.forEach(lock => lock.release());
+    }
+};
+// Exclusive mode: uses a block cache and delayed commits
+const exclusiveWrite = async (handle, buffer, offset, length, position) => {
+    DEBUG_MODE && console.warn(`File ${handle.path}: Writing ${length} bytes at position ${position}`);
+    const { blksize } = handle.stat;
+    const { start, end } = getBlockRange(blksize, position, length);
+    const blockLocks = await lockBlocks(handle, start.block, end.block, false);
+    try {
+        const blocks = await loadBlocks(handle, start.block, end.block, true);
+        const bytesWritten = writeToBlocks(blocks, blksize, start, end, buffer, offset);
+        const statUpdates = { mtime: new Date() };
+        if (position + bytesWritten > handle.stat.size) {
+            statUpdates.size = position + bytesWritten;
+            statUpdates.blocks = end.block + 1;
+        }
+        Object.assign(handle.stat, statUpdates);
+        Object.assign(handle.uncommitted.stat, statUpdates);
+        await writeBlocks(handle, blocks);
+        return { bytesWritten, buffer };
+    }
+    finally {
+        blockLocks.forEach(lock => lock.release());
+    }
+};
+const exclusiveRead = async (handle, buffer, offset, length, position) => {
+    const { blksize } = handle.stat;
+    const { start, end } = getBlockRange(blksize, position, length);
+    const blockLocks = await lockBlocks(handle, start.block, end.block, true);
+    try {
+        const blocks = await loadBlocks(handle, start.block, end.block, false);
+        // Copy before releasing the locks: cached blocks are modified in place by writes
+        const bytesToRead = Math.max(0, Math.min(length, handle.stat.size - position));
+        const bytesRead = readFromBlocks(blocks, blksize, start, buffer, offset, bytesToRead);
+        return { bytesRead, buffer };
+    }
+    finally {
+        blockLocks.forEach(lock => lock.release());
+    }
+};
+const exclusiveTruncate = async (handle, len) => {
+    const { blksize, size } = handle.stat;
+    if (size === len) {
+        return;
+    }
+    const statUpdates = { size: len, blocks: lastBlockNr(blksize, len) + 1, mtime: new Date() };
+    if (len > size) {
+        // File grows: missing blocks are read as zeroes, no need to add them
+        Object.assign(handle.stat, statUpdates);
+        Object.assign(handle.uncommitted.stat, statUpdates);
+        scheduleCommit(handle);
+        return;
+    }
+    // File shrinks. Lock affected blocks, commit pending writes so all blocks are in the db,
+    // then remove blocks beyond the new size and zero the tail of the new last block, in one transaction with the new size
+    const from = lastBlockNr(blksize, len) + 1; // first block to remove
+    const partial = len % blksize !== 0 ? from - 1 : -1; // block to zero partially
+    const lockFrom = partial >= 0 ? partial : from;
+    const lockTo = Math.max(lastBlockNr(blksize, size), handle.stat.blocks - 1, lockFrom);
+    const blockLocks = await lockBlocks(handle, lockFrom, lockTo, false);
+    try {
+        await commitWrites(handle);
+        for (let nr = lockFrom; nr <= lockTo; nr++) {
+            handle.cache.remove(nr);
+        }
+        const tx = handle.db.transaction(['data', 'stat'], 'readwrite');
+        const done = transactionDone(tx);
+        const dataStore = tx.objectStore('data'), statStore = tx.objectStore('stat');
+        if (partial >= 0) {
+            const block = await requestResult(dataStore.get(partial));
+            if (block) {
+                new Uint8Array(block, len % blksize).fill(0);
+                dataStore.put(block, partial);
+            }
+        }
+        dataStore.delete(IDBKeyRange.lowerBound(from));
+        for (const key of Object.keys(statUpdates)) {
+            statStore.put(statUpdates[key], key);
+        }
+        await commitTransaction(tx, done);
+        Object.assign(handle.stat, statUpdates);
+    }
+    finally {
+        blockLocks.forEach(lock => lock.release());
+    }
+};
+const loadBlocks = async (handle, start, end, addMissingBlocks = false) => {
+    var _a, _b;
+    const blocks = {};
+    // Prevent multiple simultanious db lookups of the same uncached blocks
+    const lookupLocks = new Map();
+    for (let i = start; i <= end; i++) {
+        lookupLocks.set(i, await thread_safe_js_1.ThreadSafe2.lock(`${handle.db.name}-lookup-${i}`, false));
+    }
+    try {
         const load = [];
         for (let i = start; i <= end; i++) {
-            if (file.uncommitted.blocks.has(i)) {
-                blocks[i] = file.uncommitted.blocks.get(i);
-                releaseLookupLock(i);
-                // console.warn(`${file.db.name} Got block ${i} from uncommitted:`, displayArrayBuffer(blocks[i]));
-            }
-            else if (file.committing.has(i)) {
-                blocks[i] = file.committing.get(i);
-                releaseLookupLock(i);
-            }
-            else if (file.cache.has(i)) {
-                blocks[i] = file.cache.get(i);
-                releaseLookupLock(i);
-                // console.warn(`${file.db.name} Got block ${i} from cache:`, displayArrayBuffer(blocks[i]));
+            const block = (_b = (_a = handle.uncommitted.blocks.get(i)) !== null && _a !== void 0 ? _a : handle.committing.get(i)) !== null && _b !== void 0 ? _b : (handle.cache.has(i) ? handle.cache.get(i) : undefined);
+            if (block) {
+                blocks[i] = block;
             }
             else {
                 load.push(i);
             }
         }
-        if (load.length === 0) {
-            // Early exit! We've got all blocks from cache
-            return blocks;
-        }
-        DEBUG_MODE && console.warn(`${file.path}: cache miss on blocks ${load.join(',')} of requested ${start}-${end}`);
-        // Read non-cached blocks from db
-        start = load[0];
-        end = load.slice(-1)[0];
-    }
-    const tx = file.db.transaction('data', 'readonly');
-    const store = tx.objectStore('data');
-    // console.warn(`${file.db.name} Getting blocks ${start}-${end} from db`);
-    await new Promise((resolve, reject) => {
-        const cursorRequest = store.openCursor(IDBKeyRange.bound(start, end));
-        cursorRequest.onsuccess = () => {
-            const cursor = cursorRequest.result;
-            if (!cursor) {
-                return resolve(blocks);
-            }
-            blocks[cursor.key] = cursor.value;
-            if (USE_CACHE) {
-                // console.warn(`(read) ${file.db.name} updating cache for block ${cursor.key}:`, displayArrayBuffer(cursor.value));
-                file.cache.set(cursor.key, cursor.value);
-            }
-            cursor.continue();
-        };
-        cursorRequest.onerror = event => reject(event.target);
-    });
-    // TODO: Fetch the missing blocks simulatiously with .get instead of cursor above?
-    await commitTransaction(tx);
-    if (addMissingBlocks) {
-        for (let i = start; i <= end; i++) {
-            if (!(i in blocks)) {
-                // console.warn(`${file.db.name} Adding empty block ${i}`);
-                blocks[i] = new ArrayBuffer(file.stat.blksize);
-                if (USE_CACHE) {
-                    file.cache.set(i, blocks[i]);
+        if (load.length > 0) {
+            DEBUG_MODE && console.warn(`${handle.path}: cache miss on blocks ${load.join(',')} of requested ${start}-${end}`);
+            const tx = handle.db.transaction('data', 'readonly');
+            const store = tx.objectStore('data');
+            const loaded = await Promise.all(load.map(nr => requestResult(store.get(nr))));
+            load.forEach((nr, i) => {
+                let block = loaded[i];
+                if (!block && addMissingBlocks) {
+                    // Each block must get its own ArrayBuffer, blocks are cached and modified in place
+                    block = new ArrayBuffer(handle.stat.blksize);
                 }
-            }
+                if (block) {
+                    blocks[nr] = block;
+                    handle.cache.set(nr, block);
+                }
+            });
         }
-    }
-    // Release remaining lookup locks
-    lookupLocks.forEach(lock => lock.release());
-    return blocks;
-};
-const scheduleCommit = (file) => {
-    file.uncommitted.timeout && clearTimeout(file.uncommitted.timeout);
-    if (file.uncommitted.blocks.size > MAX_UNCOMMITTED_BLOCKS) {
-        // Commit NOW
-        return commitWrites(file);
-    }
-    else {
-        file.uncommitted.timeout = setTimeout(commitWrites, COMMIT_TIMEOUT, file);
-    }
-};
-const commitWrites = async (file) => {
-    // Commit blocks
-    const lock = await thread_safe_js_1.ThreadSafe2.lock(file.db.name + '-commit');
-    const totalBlocks = file.uncommitted.blocks.size;
-    const blocks = {};
-    file.uncommitted.blocks.forEach((block, nr) => {
-        blocks[nr] = block;
-        // Keep blocks available for reads until they have been written to the db
-        file.committing.set(nr, block);
-    });
-    file.uncommitted.blocks.clear();
-    try {
-        const promises = [];
-        // const tx = file.db.transaction(['data', 'stat'], 'readwrite');
-        if (Object.keys(file.uncommitted.stat).length > 0) {
-            DEBUG_MODE && console.warn(`${file.path}: committing stat`);
-            // const store = tx.objectStore('stat');
-            const p = writeFileStat(file, file.uncommitted.stat, true);
-            promises.push(p);
-            file.uncommitted.stat = {};
-        }
-        // const store = tx.objectStore('data');
-        if (totalBlocks > 0) {
-            DEBUG_MODE && console.warn(`${file.path}: committing ${totalBlocks} blocks`);
-            const p = writeBlocks(file, blocks, true);
-            promises.push(p);
-            await Promise.all(promises);
-        }
-        // await commitTransaction(tx);
-    }
-    catch (err) {
-        throw new Error(`CRITICAL: Failed to commit ${totalBlocks} blocks to ${file.db.name}: ${err.message}`);
+        return blocks;
     }
     finally {
-        Object.keys(blocks).forEach(nr => {
-            if (file.committing.get(+nr) === blocks[+nr]) {
-                file.committing.delete(+nr);
+        lookupLocks.forEach(lock => lock.release());
+    }
+};
+const writeBlocks = (handle, blocks) => {
+    for (const key of Object.keys(blocks)) {
+        const nr = +key;
+        handle.uncommitted.blocks.set(nr, blocks[nr]);
+        handle.cache.set(nr, blocks[nr]);
+    }
+    return scheduleCommit(handle);
+};
+const scheduleCommit = (handle) => {
+    clearTimeout(handle.uncommitted.timeout);
+    if (handle.uncommitted.blocks.size > MAX_UNCOMMITTED_BLOCKS) {
+        // Commit now
+        return commitWrites(handle);
+    }
+    handle.uncommitted.timeout = setTimeout(() => {
+        commitWrites(handle).catch(err => console.error(err));
+    }, COMMIT_TIMEOUT);
+};
+/**
+ * Writes uncommitted blocks and stats to the db, in a single transaction
+ */
+const commitWrites = async (handle) => {
+    const lock = await thread_safe_js_1.ThreadSafe2.lock(`${handle.db.name}-commit`);
+    const blocks = new Map(handle.uncommitted.blocks);
+    const stat = handle.uncommitted.stat;
+    try {
+        if (blocks.size === 0 && Object.keys(stat).length === 0) {
+            return;
+        }
+        // Keep blocks available for reads until they have been written to the db
+        blocks.forEach((block, nr) => handle.committing.set(nr, block));
+        handle.uncommitted.blocks.clear();
+        handle.uncommitted.stat = {};
+        DEBUG_MODE && console.warn(`${handle.path}: committing ${blocks.size} blocks`);
+        const tx = handle.db.transaction(['data', 'stat'], 'readwrite');
+        const done = transactionDone(tx);
+        const dataStore = tx.objectStore('data'), statStore = tx.objectStore('stat');
+        blocks.forEach((block, nr) => dataStore.put(block, nr)); // put clones the data synchronously
+        for (const key of Object.keys(stat)) {
+            statStore.put(stat[key], key);
+        }
+        await commitTransaction(tx, done);
+    }
+    catch (err) {
+        throw new Error(`CRITICAL: Failed to commit ${blocks.size} blocks to ${handle.path}: ${err.message}`);
+    }
+    finally {
+        blocks.forEach((block, nr) => {
+            if (handle.committing.get(nr) === block) {
+                handle.committing.delete(nr);
             }
         });
         lock.release();
     }
 };
-/**
- *
- * @param file
- * @param store
- * @param blocks
- * @returns whether blocks were added and file metadata should be updated
- */
-const writeBlocks = async (file, blocks, commit = false) => {
-    const blockNrs = Object.keys(blocks).map(p => +p).sort((a, b) => a - b);
-    if (blockNrs.length === 0) {
-        debugger;
-    }
-    const start = blockNrs[0], end = blockNrs.slice(-1)[0];
-    // console.warn(`${file.db.name} writing block(s) ${blockNrs.join(',')}`);
-    if (USE_CACHE && !commit) {
-        // update cache
-        blockNrs.forEach(nr => {
-            // Add to uncommitted data
-            file.uncommitted.blocks.set(nr, blocks[nr]);
-            // console.warn(`(write) ${file.db.name} updating cache for block ${nr}:`, displayArrayBuffer(blocks[nr]));
-            if (file.cache.has(nr)) {
-                // Update cache
-                file.cache.set(nr, blocks[nr]);
-            }
-        });
-        // commit later
-        return scheduleCommit(file);
-    }
-    const tx = file.db.transaction('data', 'readwrite');
-    const store = tx.objectStore('data');
-    // // Update block ranges with cursor (DISABLED, .put on each block is faster)
-    // const updateRange = async (start: number, end: number) => {
-    //     // Update a range of blocks
-    //     await new Promise<void>((resolve, reject) => {
-    //         let pending = blockNrs.length;
-    //         const handleSuccess = () => { if (--pending === 0) { resolve(); } };
-    //         const cursorRequest = store.openCursor(IDBKeyRange.bound(start, end));
-    //         cursorRequest.onsuccess = () => {
-    //             // console.warn('(write) cursor.onsuccess');
-    //             const cursor = cursorRequest.result;
-    //             if (blockNrs.length === 0 || !cursor) { return resolve(); }
-    //             const nr = cursor.key as number;
-    //             const blockIndex = blockNrs.indexOf(nr);
-    //             if (blockIndex >= 0) {
-    //                 const data = blocks[nr];
-    //                 // console.warn(`(write) ${file.db.name} updating db (cursor) for block ${nr}:`, displayArrayBuffer(blocks[nr]));
-    //                 const req = cursor.update(data);
-    //                 req.onsuccess = handleSuccess;
-    //                 req.onerror = reject;
-    //                 blockNrs.splice(blockIndex, 1);
-    //             }
-    //             cursor.continue();
-    //         };
-    //         cursorRequest.onerror = event => reject(event.target);
-    //     });
-    // };
-    // const ranges = blockNrs.reduce((ranges, nr) => {
-    //     if (nr > file.stat.blocks) { return ranges; }
-    //     const lastRange = ranges.slice(-1)[0];
-    //     if (!lastRange || lastRange.end + 1 !== nr) {
-    //         ranges.push({ start: nr, end: nr });
-    //     }
-    //     else {
-    //         lastRange.end = nr;
-    //     }
-    //     return ranges;
-    // }, [] as Array<{ start: number, end: number }>);
-    // for (let { start, end } of ranges) {
-    //     await updateRange(start, end);
-    // }
-    // // Add new blocks if there were any left
-    // const addBlocks = blockNrs.length > 0;
-    // if (addBlocks) {
-    //     const promises = blockNrs.map(nr => {
-    //         // console.warn(`(write) ${file.db.name} updating db (set) for block ${nr}:`, displayArrayBuffer(blocks[nr]));
-    //         set(store, nr, blocks[nr])
-    //     });
-    //     await Promise.all(promises);
-    // }
-    // return addBlocks;
-    const addBlocks = file.stat.blocks <= end; // blockNrs.length > 0;
-    // const promises = blockNrs.map(nr => {
-    //     // console.warn(`(write) ${file.db.name} updating db (set) for block ${nr}:`, displayArrayBuffer(blocks[nr]));
-    //     set(store, nr, blocks[nr]);
-    // });
-    // await Promise.all(promises);
-    // await the last promise only
-    await blockNrs.reduce((p, nr) => set(store, nr, blocks[nr]), Promise.resolve());
-    await commitTransaction(tx);
-    return addBlocks;
-};
-const exists = async (path) => {
-    const dir = path.slice(0, path.lastIndexOf('/'));
-    const fileName = path.slice(dir.length + 1);
-    const entries = await listDirEntries(dir);
-    return entries.find(e => e.name === fileName) && true;
-};
-const stat = async (path) => {
-    if (!(await exists(path))) {
-        const err = new Error('File does not exist');
-        err.code = 'ENOENT';
-        throw err;
-    }
-    const fd = await openFile(path, flags_js_1.flags.read);
-    const file = openFiles[fd];
-    // const tx = file.db.transaction('stat', 'readonly');
-    // const stat = await readFileStats(file, tx.objectStore('stat'));
-    // await commitTransaction(tx);
-    const stat = await readFileStat(file);
-    await closeFile(fd);
-    return stat;
-};
-const readFileStat = async (file) => {
-    if (USE_CACHE && file.stat) {
-        return file.stat;
-    }
-    const tx = file.db.transaction('stat', 'readonly');
-    const store = tx.objectStore('stat');
-    const stat = { size: 0, blksize: 0, blocks: 0, birthtime: null, ctime: null, mtime: null, atime: null };
-    const promises = Object.keys(stat).map(async (key) => {
-        const val = await get(store, key);
-        if (typeof val !== 'undefined') {
-            stat[key] = val;
-        }
-    });
-    await Promise.all(promises);
-    await commitTransaction(tx);
-    return stat;
-};
-const writeFileStat = async (file, stat, commit = false) => {
-    const keys = Object.keys(stat);
-    file && keys.forEach(key => file.stat[key] = stat[key]);
-    if (USE_CACHE && file && !commit) {
-        keys.forEach(key => file.uncommitted.stat[key] = stat[key]);
-        scheduleCommit(file);
-    }
-    const tx = file.db.transaction('stat', 'readwrite');
-    const store = tx.objectStore('stat');
-    const promises = keys.map(key => set(store, key, stat[key]));
-    await Promise.all(promises);
-    await commitTransaction(tx);
-};
-const rename = async (oldPath, newPath) => {
-    // Commit pending writes of files opened in this context, data is copied from the db
-    if (USE_CACHE) {
-        const open = Object.values(openFiles).filter(file => file.path === oldPath);
-        await Promise.all(open.map(file => commitWrites(file)));
-    }
-    // delete target db if it exists
-    await removeFile(newPath).catch(err => {
-        if (err.code != 'ENOENT') {
-            throw err;
-        }
-    });
-    // Open old db & new db
-    const openDb = async (path, upgradeCallback) => {
-        const db = await new Promise((resolve, reject) => {
-            const name = getDbName(path);
-            const req = indexedDB.open(name, 1);
-            if (upgradeCallback) {
-                req.onupgradeneeded = () => upgradeCallback(req.result);
-            }
-            req.onsuccess = () => resolve(req.result);
-            req.onblocked = event => reject(event.target);
-            req.onerror = event => reject(event.target);
-        });
-        return db;
-    };
-    const oldDb = await openDb(oldPath);
-    const newDb = await openDb(newPath, db => {
-        // Upgrade callback: Create empty stores
-        db.createObjectStore('stat');
-        db.createObjectStore('data');
-    });
-    // Copy data from old to new
-    const copyStore = async (name) => {
-        await new Promise((resolve, reject) => {
-            const readTx = oldDb.transaction(name, 'readonly');
-            const req = readTx.objectStore(name).openCursor();
-            req.onsuccess = () => {
-                const cursor = req.result;
-                if (!cursor) {
-                    return resolve();
-                }
-                const writeTx = newDb.transaction(name, 'readwrite');
-                DEBUG_MODE && console.warn(`Copying key ${cursor.key} in store ${name}`);
-                let value = cursor.value;
-                if (name === 'stat' && cursor.key === 'ctime') {
-                    value = new Date(); // birthtime and ctime will now have different values
-                }
-                const writeReq = writeTx.objectStore(name).add(value, cursor.key);
-                writeReq.onsuccess = async () => {
-                    commitTransaction(writeTx);
-                };
-                writeReq.onerror = event => reject(event.target);
-                cursor.continue();
-            };
-        });
-    };
-    await copyStore('data');
-    await copyStore('stat');
-    // Close databases
-    oldDb.close();
-    newDb.close();
-    // Delete old db
-    await removeFile(oldPath);
-};
-window.pfs = pfs;
 
 },{"../thread-safe.js":126,"./flags.js":86,"acebase-core":12}],86:[function(require,module,exports){
 "use strict";
@@ -20874,6 +21252,11 @@ class AceBaseStorage extends index_js_1.Storage {
         console.assert(settings instanceof binary_storage_settings_js_1.AceBaseStorageSettings, 'settings must be an instance of AceBaseStorageSettings');
         super(name, settings, env);
         this._ready = false;
+        /**
+         * Set when this process became the IPC master after another master left (browser tabs only):
+         * resolves once the KIT and FST have been loaded from file. Requests and allocations wait for it.
+         */
+        this.promotion = null;
         this.nodeCache = new node_cache_js_1.NodeCache();
         _AceBaseStorage_lastRemovedMutationKey.set(this, null);
         if (settings.maxInlineValueSize > 64) {
@@ -20903,9 +21286,28 @@ class AceBaseStorage extends index_js_1.Storage {
             this._ready = true;
         });
         // Setup cluster functionality
+        this.ipc.on('promoted', () => {
+            // We became the master: the KIT and FST in memory might be outdated (and the FST was never loaded by a worker)
+            this.promotion = (async () => {
+                if (!this._ready) {
+                    await this.once('ready');
+                }
+                this.logger.info('This peer is now the IPC master, loading KIT and FST from file');
+                await this.KIT.load();
+                await this.FST.load();
+                // Index trees might have been changed by the previous master, reopen them before updating
+                this.indexes.list().forEach(index => index.reopen());
+            })().catch(err => {
+                this.logger.error('Error taking over IPC master role:', err);
+                this.emit('error', err);
+            }).finally(() => {
+                this.promotion = null;
+            });
+        });
         this.ipc.on('request', async (message) => {
             // Master functionality: handle requests from workers
             console.assert(this.ipc.isMaster, 'Workers should not receive requests');
+            await this.promotion;
             const request = message.data;
             const reply = (result) => {
                 // const reply = { type: 'result', id: message.id, ok: true, from: this.ipc.id, to: message.from, data: result };
@@ -21017,6 +21419,10 @@ class AceBaseStorage extends index_js_1.Storage {
                 }
                 let index = KIT.keys.indexOf(key);
                 if (index < 0) {
+                    if (this.promotion) {
+                        // We just became the master and are (re)loading the KIT. Store key inline for now
+                        return -1;
+                    }
                     if (!this.ipc.isMaster) {
                         // Forward request to cluster master. Response will be too late for us, but it will be cached for future calls
                         this.ipc.sendRequest({ type: 'kit.add', key })
@@ -21129,6 +21535,7 @@ class AceBaseStorage extends index_js_1.Storage {
             get ranges() { return FST.ranges; },
             get maxScraps() { return FST.getMaxScraps(); },
             allocate: async (requiredRecords) => {
+                await this.promotion;
                 if (!this.ipc.isMaster) {
                     const result = await this.ipc.sendRequest({ type: 'fst.allocate', records: requiredRecords });
                     return result.allocation;
@@ -21257,6 +21664,7 @@ class AceBaseStorage extends index_js_1.Storage {
                 return ret('scraps');
             },
             release: async (ranges) => {
+                await this.promotion;
                 if (!this.ipc.isMaster) {
                     await this.ipc.sendRequest({ type: 'fst.release', ranges });
                     return;
@@ -21651,8 +22059,9 @@ class AceBaseStorage extends index_js_1.Storage {
             openOrCreate(index_js_2.pfs.fs.existsSync(this.fileName));
         }
         else {
-            // Browser fs (IndexedDB) has no synchronous api
-            index_js_2.pfs.exists(this.fileName).then(openOrCreate).catch(err => {
+            // Browser fs (IndexedDB) has no synchronous api. Wait until it is known which tab is the IPC master,
+            // only the master creates the database file
+            this.ipc.waitForMaster().then(() => index_js_2.pfs.exists(this.fileName)).then(openOrCreate).catch(err => {
                 this.logger.error(err);
                 this.emit('error', err);
             });

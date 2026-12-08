@@ -56,10 +56,15 @@ runTest(async ({ ok }) => {
     ok(byAge2.length === 6, `index usable after reopen (${byAge2.length} of 6 results)`);
     await db.close();
 
-    // Temporary index build files must have been removed
-    const files = (await indexedDB.databases()).map(d => d.name).sort().join(', ');
-    ok(files === 'file:dbs/browsertest.acebase/data.db, file:dbs/browsertest.acebase/users-age.idx, file:dbs/browsertest.acebase/users-bio.fulltext.idx',
-        `no leftover files (${files})`);
+    // Temporary index build files must have been removed: 3 files remain (database, 2 indexes).
+    // Storage of removed files is deleted asynchronously, so allow some time
+    let fileDbs;
+    for (let i = 0; i < 20; i++) {
+        fileDbs = (await indexedDB.databases()).filter(d => d.name.startsWith('acebase-fs:'));
+        if (fileDbs.length <= 3) { break; }
+        await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    ok(fileDbs.length === 3, `no leftover files (${fileDbs.length} file databases)`);
 });
 </script>
 </body>
