@@ -24,7 +24,7 @@ Because Jasmine uses CommonJS, we have to jump through some hoops to test the ES
 
 ## Browser
 
-The browser tests run AceBase's binary storage engine, indexes and the IndexedDB based file system (`src/promise-fs/browser.ts`) in headless Chrome. They use the `dist/browser.js` bundle, so run `npm run build` first.
+The browser tests run AceBase in headless Chrome: the browser build that includes the binary storage engine, indexes and the IndexedDB based file system (`dist/browser.binary.js`, file system in `src/promise-fs/indexeddb.ts`), and the legacy build without those (`dist/browser.js`, see the `legacy-build` page). Run `npm run build` first.
 * `npm run test:browser`
 * or, to run specific test pages: `node ./spec/browser-test pfs database`
 

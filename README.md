@@ -1913,6 +1913,24 @@ If you want AceBase to use localStorage instead, use `AceBase.WithLocalStorage`:
 const db = AceBase.WithLocalStorage('mydb', { temp: false }); // temp:true to use sessionStorage instead
 ```
 
+### Binary storage and indexes in the browser
+
+AceBase's own binary storage engine, and indexes, can also run in the browser. They store their files in IndexedDB. Bundlers (eg webpack) include them automatically. If you include the AceBase script in your html page, use `browser.binary.min.js` (or `browser.binary.js`): the legacy `browser.min.js` and `browser.js` builds leave them out to keep them smaller.
+```html
+<script type="text/javascript" src="https://cdn.jsdelivr.net/npm/acebase@latest/dist/browser.binary.min.js"></script>
+```
+
+Then, create a database the same way as in Node.js:
+```js
+const db = new AceBase('mydb', { storage: { path: 'dbs' } }); // "dbs" is a folder in the IndexedDB file system
+await db.ready();
+await db.indexes.create('users', 'age');
+```
+
+Indexes can then also be used on `WithIndexedDB` databases. LocalStorage databases don't use indexes in the browser, because they must work without IndexedDB.
+
+Multiple tabs (and workers) can use the same database at the same time. One of them is the master that manages locks and free space; if it is closed, another one takes over. This uses the [Web Locks API](https://caniuse.com/mdn-api_lockmanager).
+
 ### Cross-tab synchronization
 (NEW in v1.5.0)
 

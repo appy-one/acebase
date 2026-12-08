@@ -1,7 +1,7 @@
 /**
  * Runs the browser tests in headless Chrome.
  *
- * Usage (run `npm run build` first, tests use the built dist/browser.js bundle):
+ * Usage (run `npm run build` first, tests use the built dist/browser.js and dist/browser.binary.js bundles):
  *   npm run test:browser
  *   node spec/browser-test [page ...]     eg: node spec/browser-test pfs
  *   node spec/browser-test --headed pfs   show the browser window (it closes when the page is done)
@@ -44,7 +44,7 @@ function findChrome() {
 
 function buildPfsBundle(tmpDir) {
     // Separate bundle of the browser pfs implementation, so it can be tested directly
-    const entry = path.join(root, 'dist/cjs/promise-fs/browser.js');
+    const entry = path.join(root, 'dist/cjs/promise-fs/indexeddb.js');
     const output = path.join(tmpDir, 'pfs.js');
     const browserify = path.join(root, 'node_modules/.bin/browserify');
     execFileSync(browserify, [entry, '--standalone', 'pfsmod', '--insert-global-vars', 'global,process', '-o', output], { stdio: 'inherit', shell: process.platform === 'win32' });
@@ -125,15 +125,17 @@ async function main() {
     }
     const pages = requested.length > 0 ? requested : allPages;
 
-    const bundle = path.join(root, 'dist/browser.js');
-    if (!fs.existsSync(bundle)) {
-        throw new Error('dist/browser.js not found, run "npm run build" first');
+    const bundles = ['dist/browser.js', 'dist/browser.binary.js'].map(file => path.join(root, file));
+    const missing = bundles.filter(file => !fs.existsSync(file));
+    if (missing.length > 0) {
+        throw new Error(`${missing.map(file => path.relative(root, file)).join(', ')} not found, run "npm run build" first`);
     }
     const chrome = findChrome();
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'acebase-browser-test-'));
 
     const files = {
-        '/acebase.js': bundle,
+        '/acebase.legacy.js': bundles[0], // legacy build, without binary storage
+        '/acebase.binary.js': bundles[1], // build with binary storage, indexes and the IndexedDB file system
         '/pfs.js': buildPfsBundle(tmpDir),
         '/helper.js': path.join(__dirname, 'helper.js'),
     };
