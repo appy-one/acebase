@@ -40,7 +40,8 @@
     "build:packages": "bash ./create-package-files",
     "browserify": "browserify ./dist/cjs/browser.js -o ./dist/browser.js --standalone acebase --insert-global-vars global,process --ignore buffer --ignore rxjs && terser ./dist/browser.js -o ./dist/browser.min.js",
     "test": "jasmine",
-    "test:esm": "node spec/esm-test"
+    "test:esm": "node spec/esm-test",
+    "test:browser": "node spec/browser-test"
   },
   "keywords": [
     "binary",
