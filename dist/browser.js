@@ -19120,7 +19120,7 @@ const openFile = async (path, flags) => {
                 blocks: new Map(),
                 stat: {},
             };
-            const file = openFiles[fd] = { db, path, position: 0, stat: null, cache, uncommitted, committing: new Map() };
+            const file = openFiles[fd] = { db, path, position: 0, stat: null, cache, uncommitted, committing: new Map(), pending: new Set() };
             // Read file stat
             file.stat = await readFileStat(file);
             if (file.stat.birthtime === null) {
@@ -19139,11 +19139,35 @@ const openFile = async (path, flags) => {
         request.onerror = event => reject(event.target);
     });
 };
+const badFileDescriptor = () => {
+    const err = new Error('File not open: bad file descriptor');
+    err.code = 'EBADF';
+    return err;
+};
+/**
+ * Runs a read, write or truncate operation on an open file, keeping track of it so closeFile can wait for it to finish.
+ * (Node.js completes operations that are already in progress when a file is closed)
+ */
+const tracked = (fd, operation) => {
+    const file = openFiles[fd];
+    if (!file) {
+        return Promise.reject(badFileDescriptor());
+    }
+    const promise = operation();
+    file.pending.add(promise);
+    const done = () => { file.pending.delete(promise); };
+    promise.then(done, done);
+    return promise;
+};
 const closeFile = async (fd) => {
     const file = openFiles[fd];
     if (!file) {
-        const err = new Error('File not open');
-        throw err;
+        throw badFileDescriptor();
+    }
+    // Remove from open files first, so new operations on fd fail. Then wait for pending operations to finish
+    delete openFiles[fd];
+    while (file.pending.size > 0) {
+        await Promise.allSettled([...file.pending]);
     }
     if (USE_CACHE) {
         clearTimeout(file.uncommitted.timeout);
@@ -19151,7 +19175,6 @@ const closeFile = async (fd) => {
     }
     DEBUG_MODE && console.warn(`${file.path} closing`);
     file.db.close();
-    delete openFiles[fd];
 };
 const removeFile = async (path) => {
     // Delete db
@@ -19226,10 +19249,10 @@ const lockBlocks = (file, from, to, shared) => {
  * @param position offset from the beginning of the file where this data should be written. If typeof position !== 'number', the data will be written at the current position
  * @returns returns a Promise that resolves with an object containing the amount of bytes written and reference to the used buffer source
  */
-const write = async (fd, buffer, offset, length, position) => {
+const writeOperation = async (fd, buffer, offset, length, position) => {
     const file = openFiles[fd];
     if (!file) {
-        throw new Error('File not open');
+        throw badFileDescriptor();
     }
     const updatePosition = position === null || position === -1;
     if (updatePosition) {
@@ -19290,10 +19313,10 @@ const commitTransaction = async (tx) => {
     (_a = tx.commit) === null || _a === void 0 ? void 0 : _a.call(tx);
     await txCompleted;
 };
-const truncate = async (fd, len) => {
+const truncateOperation = async (fd, len) => {
     const file = openFiles[fd];
     if (!file) {
-        throw new Error('File not open');
+        throw badFileDescriptor();
     }
     file.stat = await readFileStat(file);
     if (file.stat.size === len) {
@@ -19371,10 +19394,10 @@ const truncate = async (fd, len) => {
  * @param position specifying where to begin reading from in the file. If position is null, data will be read from the current file position, and the file position will be updated. If position is an integer, the file position will remain unchanged.
  * @returns returns a promise that resolves with the amount of bytes read and a reference to the buffer that was written to
  */
-const read = async (fd, buffer, offset, length, position) => {
+const readOperation = async (fd, buffer, offset, length, position) => {
     const file = openFiles[fd];
     if (!file) {
-        throw new Error('File not open');
+        throw badFileDescriptor();
     }
     const updatePosition = position === null || position === -1;
     if (updatePosition) {
@@ -19417,6 +19440,9 @@ const read = async (fd, buffer, offset, length, position) => {
     }
     return { bytesRead, buffer };
 };
+const write = (fd, buffer, offset, length, position) => tracked(fd, () => writeOperation(fd, buffer, offset, length, position));
+const read = (fd, buffer, offset, length, position) => tracked(fd, () => readOperation(fd, buffer, offset, length, position));
+const truncate = (fd, len) => tracked(fd, () => truncateOperation(fd, len));
 const getBlockAndOffset = (blockSize, position) => {
     const offset = position % blockSize;
     const block = (position - offset) / blockSize;
