@@ -7,6 +7,14 @@ import { pfs } from '../../promise-fs';
 import { NodeAddress } from '../../node-address';
 import { assert } from '../../assert';
 
+/**
+ * Escapes LIKE wildcards (`%`, `_`, `[`) and the escape character itself in a path,
+ * so it can be used as a literal prefix in a LIKE pattern with `ESCAPE '\'`.
+ * Literal `[` characters added to a pattern must be escaped as `\[` as well.
+ * Pattern values must always be passed as query parameters, never interpolated.
+ */
+const escapeLike = (str: string) => str.replace(/[\\%_[]/g, '\\$&');
+
 export class MSSQLNodeAddress extends NodeAddress {
     constructor(containerPath: string) {
         super(containerPath);
@@ -666,11 +674,19 @@ export class MSSQLStorage extends Storage {
                 // Get current child nodes in dedicated child records
                 let childRows = [] as any[];
                 if (currentIsObjectOrArray) {
+                    const p = escapeLike(path);
                     const where = path === ''
                         ? `path <> '' AND path NOT LIKE '%/%'`
-                        : `(path LIKE '${path}/%' OR path LIKE '${path}[%') AND path NOT LIKE '${path}/%/%' AND path NOT LIKE '${path}[%]/%' AND path NOT LIKE '${path}[%][%'`;
+                        : `(path LIKE @child ESCAPE '\\' OR path LIKE @index ESCAPE '\\') AND path NOT LIKE @childDescendant ESCAPE '\\' AND path NOT LIKE @indexChildDescendant ESCAPE '\\' AND path NOT LIKE @indexIndexDescendant ESCAPE '\\'`;
+                    const params = path === '' ? {} : {
+                        child: `${p}/%`,
+                        index: `${p}\\[%`,
+                        childDescendant: `${p}/%/%`,
+                        indexChildDescendant: `${p}\\[%]/%`,
+                        indexIndexDescendant: `${p}\\[%]\\[%`,
+                    };
                     // TODO: add parent_path to nodes table to make query easier and faster?
-                    childRows = await this._get(`SELECT path FROM nodes WHERE ${where}`);
+                    childRows = await this._get(`SELECT path FROM nodes WHERE ${where}`, params);
                 }
                 const keys = childRows.map(row => PathInfo.get(row.path).key);
                 children.current = children.current.concat(keys);
@@ -762,13 +778,14 @@ export class MSSQLStorage extends Storage {
      * Deletes (dedicated) node and all subnodes without checking for existence. Use with care - all removed nodes will lose their revision stats! DOES NOT REMOVE INLINE CHILD NODES!
      */
     _deleteNode(path: string, options = { transaction: null as ReturnType<MSSQLStorage['_createTransaction']> }) {
-        const where = path === '' ? '' : `WHERE path = '${path}' OR path LIKE '${path}/%' OR path LIKE '${path}[%'`;
+        const where = path === '' ? '' : `WHERE path = @path OR path LIKE @child ESCAPE '\\' OR path LIKE @index ESCAPE '\\'`;
+        const params = path === '' ? {} : { path, child: `${escapeLike(path)}/%`, index: `${escapeLike(path)}\\[%` };
         const sql = `DELETE FROM nodes ${where}`;
         if (options && options.transaction) {
-            options.transaction.add(sql);
+            options.transaction.add(sql, params);
         }
         else {
-            return this._exec(sql);
+            return this._exec(sql, params);
         }
     }
 
@@ -837,11 +854,13 @@ export class MSSQLStorage extends Storage {
                     return; //resolve(true);
                 }
                 // Go on... query other children
+                const prefix = escapeLike(path) + (isArray ? '\\[' : '/');
                 const where = path === ''
-                    ? `path <> '' AND instr(path,'/')=0 AND instr(path,'[')=0` //  AND path NOT LIKE '%/%' AND path NOT LIKE '%[%'
-                    : `path LIKE '${path}${isArray ? '[' : '/'}%' AND path NOT LIKE '${path}${isArray ? '[' : '/'}%/%' AND path NOT LIKE '${path}${isArray ? '[' : '/'}%[%'`;
+                    ? `path <> '' AND CHARINDEX('/', path)=0 AND CHARINDEX('[', path)=0`
+                    : `path LIKE @child ESCAPE '\\' AND path NOT LIKE @childDescendant ESCAPE '\\' AND path NOT LIKE @indexDescendant ESCAPE '\\'`;
+                const params = path === '' ? {} : { child: `${prefix}%`, childDescendant: `${prefix}%/%`, indexDescendant: `${prefix}%\\[%` };
                 const q = `SELECT path, type, revision, revision_nr, created, modified FROM nodes WHERE ${where}`;
-                await this._each(q, null, row => {
+                await this._each(q, params, row => {
                     const key = PathInfo.get(row.path).key;
                     if (options.keyFilter && !options.keyFilter.includes(key)) { return; }
 
@@ -880,23 +899,22 @@ export class MSSQLStorage extends Storage {
             tid?: string | number;
         } = { child_objects: true },
     ): Promise<{ revision: string; value: any; }>  {
-        // path = path.replace(/'/g, '');  // prevent sql injection, remove single quotes
-
         const tid = (options && options.tid )|| ID.generate();
         let lock = await this.nodeLocker.lock(path, tid.toString(), false, 'getNode');
         try {
             // Get path, path/* and path[*
             let where = '';
+            const params = path === '' ? {} : { path, child: `${escapeLike(path)}/%`, index: `${escapeLike(path)}\\[%` };
             if (path === '') {
                 if (options && options.child_objects === false) {
                     where = `WHERE path='' OR type NOT IN (${VALUE_TYPES.OBJECT},${VALUE_TYPES.ARRAY})`;
                 }
             }
             else if (options && options.child_objects === false) {
-                where = `WHERE path='${path}' OR ((path LIKE '${path}/%' OR path LIKE '${path}[%') AND type NOT IN (${VALUE_TYPES.OBJECT},${VALUE_TYPES.ARRAY}))`;
+                where = `WHERE path = @path OR ((path LIKE @child ESCAPE '\\' OR path LIKE @index ESCAPE '\\') AND type NOT IN (${VALUE_TYPES.OBJECT},${VALUE_TYPES.ARRAY}))`;
             }
             else {
-                where = `WHERE path = '${path}' OR path LIKE '${path}/%' OR path LIKE '${path}[%'`;
+                where = `WHERE path = @path OR path LIKE @child ESCAPE '\\' OR path LIKE @index ESCAPE '\\'`;
             }
             let rows: any[];
             let filtered = false;
@@ -905,7 +923,7 @@ export class MSSQLStorage extends Storage {
                 // Building a where statement for this is impossible because we'd need regular expressions to filter paths (because LIKE 'users/%/posts' will also falsely match 'users/ewout/archive/posts')
                 // Get all paths unfiltered, then filter them manually
                 filtered = true;
-                rows = await this._get(`SELECT path, type FROM nodes ${where}`);
+                rows = await this._get(`SELECT path, type FROM nodes ${where}`, params);
                 const paths = [path];
                 const includeCheck = options.include
                     ? new RegExp('^' + options.include.map(p => `(?:${p.toString().replace(/\*/g, '[^/\\[]+')})`).join('|') + '(?:$|[/\\[])')
@@ -930,18 +948,25 @@ export class MSSQLStorage extends Storage {
                 }
 
                 // Now query with all paths that met the requirement
-                rows = await this._get(`SELECT path, type, text_value, binary_value, json_value, revision FROM nodes WHERE path IN (${paths.map(p => `'${p}'`).join(',')})`);
+                // Bind paths as parameters, in batches to stay below SQL Server's limit of 2100 parameters per request
+                rows = [];
+                const batchSize = 500;
+                for (let i = 0; i < paths.length; i += batchSize) {
+                    const inParams = paths.slice(i, i + batchSize).reduce((params, p, j) => { params[`p${j}`] = p; return params; }, {} as Record<string, string>);
+                    const batchRows = await this._get(`SELECT path, type, text_value, binary_value, json_value, revision FROM nodes WHERE path IN (${Object.keys(inParams).map(name => `@${name}`).join(',')})`, inParams);
+                    rows.push(...batchRows);
+                }
             }
             else {
                 // No filtering
-                rows = await this._get(`SELECT path, type, text_value, binary_value, json_value, revision FROM nodes ${where}`);
+                rows = await this._get(`SELECT path, type, text_value, binary_value, json_value, revision FROM nodes ${where}`, params);
             }
             if (rows.length === 0) {
                 // Lookup parent node
                 lock = await lock.moveToParent();
                 if (path === '') { return null; } // path is root. There is no parent.
                 const pathInfo = PathInfo.get(path);
-                const parentRow = await this._getOne(`SELECT type, json_value, revision FROM nodes WHERE path = '${pathInfo.parentPath}'`);
+                const parentRow = await this._getOne(`SELECT type, json_value, revision FROM nodes WHERE path = @path`, { path: pathInfo.parentPath });
                 const result = {
                     revision: parentRow ? parentRow.revision : null,
                     value: null as any,

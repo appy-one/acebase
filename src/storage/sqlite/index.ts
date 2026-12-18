@@ -8,6 +8,13 @@ import { ThreadSafe } from '../../thread-safe';
 import { NodeAddress } from '../../node-address';
 import { assert } from '../../assert';
 
+/**
+ * Escapes LIKE wildcards (`%`, `_`) and the escape character itself in a path,
+ * so it can be used as a literal prefix in a LIKE pattern with `ESCAPE '\'`.
+ * Pattern values must always be passed as query parameters, never interpolated.
+ */
+const escapeLike = (str: string) => str.replace(/[\\%_]/g, '\\$&');
+
 export class SQLiteNodeAddress extends NodeAddress {
     constructor(containerPath: string) {
         super(containerPath);
@@ -565,11 +572,19 @@ export class SQLiteStorage extends Storage {
                 // Get current child nodes in dedicated child records
                 let childRows = [];
                 if (currentIsObjectOrArray) {
+                    const p = escapeLike(path);
                     const where = path === ''
                         ? `path <> '' AND path NOT LIKE '%/%'`
-                        : `(path LIKE '${path}/%' OR path LIKE '${path}[%') AND path NOT LIKE '${path}/%/%' AND path NOT LIKE '${path}[%]/%' AND path NOT LIKE '${path}[%][%'`;
+                        : `(path LIKE $child ESCAPE '\\' OR path LIKE $index ESCAPE '\\') AND path NOT LIKE $childDescendant ESCAPE '\\' AND path NOT LIKE $indexChildDescendant ESCAPE '\\' AND path NOT LIKE $indexIndexDescendant ESCAPE '\\'`;
+                    const params = path === '' ? {} : {
+                        $child: `${p}/%`,
+                        $index: `${p}[%`,
+                        $childDescendant: `${p}/%/%`,
+                        $indexChildDescendant: `${p}[%]/%`,
+                        $indexIndexDescendant: `${p}[%][%`,
+                    };
                     // TODO: add parent_path to nodes table to make query easier and faster?
-                    childRows = await this._get(`SELECT path FROM nodes WHERE ${where}`);
+                    childRows = await this._get(`SELECT path FROM nodes WHERE ${where}`, params);
                 }
 
                 const keys = childRows.map(row => PathInfo.get(row.path).key);
@@ -680,13 +695,14 @@ export class SQLiteStorage extends Storage {
      * Deletes (dedicated) node and all subnodes without checking for existence. Use with care - all removed nodes will lose their revision stats! DOES NOT REMOVE INLINE CHILD NODES!
      */
     _deleteNode(path: string, options = { transaction: null as ReturnType<SQLiteStorage['_createTransaction']> }) {
-        const where = path === '' ? '' : `WHERE path = '${path}' OR path LIKE '${path}/%' OR path LIKE '${path}[%'`;
+        const where = path === '' ? '' : `WHERE path = $path OR path LIKE $child ESCAPE '\\' OR path LIKE $index ESCAPE '\\'`;
+        const params = path === '' ? {} : { $path: path, $child: `${escapeLike(path)}/%`, $index: `${escapeLike(path)}[%` };
         const sql = `DELETE FROM nodes ${where}`;
         if (options && options.transaction) {
-            options.transaction.add(sql);
+            options.transaction.add(sql, params);
         }
         else {
-            return this._exec(sql);
+            return this._exec(sql, params);
         }
     }
 
@@ -756,11 +772,13 @@ export class SQLiteStorage extends Storage {
                     return true;
                 }
                 // Go on... query other children
+                const prefix = escapeLike(path) + (isArray ? '[' : '/');
                 const where = path === ''
                     ? `path <> '' AND instr(path,'/')=0 AND instr(path,'[')=0` //  AND path NOT LIKE '%/%' AND path NOT LIKE '%[%'
-                    : `path LIKE '${path}${isArray ? '[' : '/'}%' AND path NOT LIKE '${path}${isArray ? '[' : '/'}%/%' AND path NOT LIKE '${path}${isArray ? '[' : '/'}%[%'`;
+                    : `path LIKE $child ESCAPE '\\' AND path NOT LIKE $childDescendant ESCAPE '\\' AND path NOT LIKE $indexDescendant ESCAPE '\\'`;
+                const params = path === '' ? {} : { $child: `${prefix}%`, $childDescendant: `${prefix}%/%`, $indexDescendant: `${prefix}%[%` };
                 const q = `SELECT path, type, revision, revision_nr, created, modified FROM nodes WHERE ${where}`;
-                await this._each(q, null, row => {
+                await this._each(q, params, row => {
                     const key = PathInfo.get(row.path).key;
                     if (options.keyFilter && !options.keyFilter.includes(key)) { return true; }
 
@@ -800,23 +818,22 @@ export class SQLiteStorage extends Storage {
             tid?: string | number;
         } = { child_objects: true },
     ): Promise<{ revision: string; value: any; }> {
-        // path = path.replace(/'/g, '');  // prevent sql injection, remove single quotes
-
         const tid = (options && options.tid )|| ID.generate();
         let lock = await this.nodeLocker.lock(path, tid.toString(), false, 'getNode');
         try {
             // Get path, path/* and path[*
             let where = '';
+            const params = path === '' ? {} : { $path: path, $child: `${escapeLike(path)}/%`, $index: `${escapeLike(path)}[%` };
             if (path === '') {
                 if (options && options.child_objects === false) {
                     where = `WHERE path='' OR type NOT IN (${VALUE_TYPES.OBJECT},${VALUE_TYPES.ARRAY})`;
                 }
             }
             else if (options && options.child_objects === false) {
-                where = `WHERE path='${path}' OR ((path LIKE '${path}/%' OR path LIKE '${path}[%') AND type NOT IN (${VALUE_TYPES.OBJECT},${VALUE_TYPES.ARRAY}))`;
+                where = `WHERE path = $path OR ((path LIKE $child ESCAPE '\\' OR path LIKE $index ESCAPE '\\') AND type NOT IN (${VALUE_TYPES.OBJECT},${VALUE_TYPES.ARRAY}))`;
             }
             else {
-                where = `WHERE path = '${path}' OR path LIKE '${path}/%' OR path LIKE '${path}[%'`;
+                where = `WHERE path = $path OR path LIKE $child ESCAPE '\\' OR path LIKE $index ESCAPE '\\'`;
             }
             let filtered = false;
             let childRows;
@@ -825,7 +842,7 @@ export class SQLiteStorage extends Storage {
                 // Building a where statement for this is impossible because we'd need regular expressions to filter paths (because LIKE 'users/%/posts' will also falsely match 'users/ewout/archive/posts')
                 // Get all paths unfiltered, then filter them manually
                 filtered = true;
-                const rows = await this._get(`SELECT path, type FROM nodes ${where}`);
+                const rows = await this._get(`SELECT path, type FROM nodes ${where}`, params);
                 const paths = [path];
                 const includeCheck = options.include
                     ? new RegExp('^' + options.include.map(p => `(?:${p.toString().replace(/\*/g, '[^/\\[]+')})`).join('|') + '(?:$|[/\\[])')
@@ -850,18 +867,25 @@ export class SQLiteStorage extends Storage {
                 }
 
                 // Now query with all paths that met the requirement
-                childRows = await this._get(`SELECT path, type, text_value, binary_value, json_value, revision FROM nodes WHERE path IN (${paths.map(p => `'${p}'`).join(',')})`);
+                // Bind paths as parameters, in batches to stay below SQLite's max number of host parameters (999 in older versions)
+                childRows = [];
+                const batchSize = 500;
+                for (let i = 0; i < paths.length; i += batchSize) {
+                    const inParams = paths.slice(i, i + batchSize).reduce((params, p, j) => { params[`$p${j}`] = p; return params; }, {} as Record<string, string>);
+                    const batchRows = await this._get(`SELECT path, type, text_value, binary_value, json_value, revision FROM nodes WHERE path IN (${Object.keys(inParams).join(',')})`, inParams);
+                    childRows.push(...batchRows);
+                }
             }
             else {
                 // No filtering
-                childRows = await this._get(`SELECT path, type, text_value, binary_value, json_value, revision FROM nodes ${where}`);
+                childRows = await this._get(`SELECT path, type, text_value, binary_value, json_value, revision FROM nodes ${where}`, params);
             }
             if (childRows.length === 0) {
                 // Lookup parent node
                 if (path === '') { return { revision: null, value: null }; } // path is root. There is no parent.
                 lock = await lock.moveToParent();
                 const pathInfo = PathInfo.get(path);
-                const parentRow = await this._getOne(`SELECT type, json_value, revision FROM nodes WHERE path = '${pathInfo.parentPath}'`);
+                const parentRow = await this._getOne(`SELECT type, json_value, revision FROM nodes WHERE path = $path`, { $path: pathInfo.parentPath });
                 const result = {
                     revision: parentRow ? parentRow.revision : null,
                     value: null as any,
@@ -1005,10 +1029,8 @@ export class SQLiteStorage extends Storage {
         path: string,
         options: { tid?: string | number } = {},
     ): Promise<SQLiteNodeInfo> {
-        // path = path.replace(/'/g, '');  // prevent sql injection, remove single quotes
-
         const lookupNode = async (path: string) => {
-            const rows = await this._get(`SELECT type, text_value, binary_value, json_value, created, modified, revision, revision_nr FROM nodes WHERE path='${path}'`);
+            const rows = await this._get(`SELECT type, text_value, binary_value, json_value, created, modified, revision, revision_nr FROM nodes WHERE path = $path`, { $path: path });
             if (rows.length === 0) {
                 return null;
             }
