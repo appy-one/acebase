@@ -9,14 +9,18 @@ import { type AceBaseLocalSettings } from '../../';
                 case '--loglevel': settings.logLevel = args[i + 1] as AceBaseLocalSettings['logLevel']; break;
                 case '--maxidletime': settings.maxIdleTime = parseInt(args[i + 1]); break;
                 case '--logger': settings.loggerPluginPath = args[i + 1]; break;
+                case '--recordsize': settings.createSettings.recordSize = parseInt(args[i + 1]); break;
+                case '--pagesize': settings.createSettings.pageSize = parseInt(args[i + 1]); break;
+                case '--maxinlinevaluesize': settings.createSettings.maxInlineValueSize = parseInt(args[i + 1]); break;
             }
             return settings;
-        }, { logLevel: 'log', maxIdleTime: 5000 } as { loggerPluginPath?: string, logLevel: AceBaseLocalSettings['logLevel'], maxIdleTime: number });
+        }, { logLevel: 'log', maxIdleTime: 5000, createSettings: {} } as { loggerPluginPath?: string, logLevel: AceBaseLocalSettings['logLevel'], maxIdleTime: number, createSettings: { recordSize?: number, pageSize?: number, maxInlineValueSize?: number } });
 
         await startServer(dbFile, {
             loggerPluginPath: settings.loggerPluginPath,
             logLevel: settings.logLevel,
             maxIdleTime: settings.maxIdleTime,
+            createSettings: settings.createSettings,
             exit: (code) => {
                 process.exit(code);
             },
