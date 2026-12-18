@@ -52,17 +52,10 @@ export class AceBaseStorage extends Storage {
      */
     constructor(name: string, settings: AceBaseStorageSettings, env: StorageEnv) {
         console.assert(settings instanceof AceBaseStorageSettings, 'settings must be an instance of AceBaseStorageSettings');
+        // Validate before calling super, which sets up IPC: an IPC service (master) must not be started
+        // for a database that cannot be opened, because it would create the database anyway
+        AceBaseStorage.validateSettings(name, settings);
         super(name, settings, env);
-
-        if (settings.maxInlineValueSize > 64) {
-            throw new Error('maxInlineValueSize cannot be larger than 64'); // This is technically not possible because we store inline length with 6 bits: range = 0 to 2^6-1 = 0 - 63 // NOTE: lengths are stored MINUS 1, because an empty value is stored as tiny value, so "a"'s stored inline length is 0, allowing values up to 64 bytes
-        }
-        if (settings.recordSize > 65536) {
-            throw new Error('recordSize cannot be larger than 65536'); // Technically not possible because setting in db is 16 bits
-        }
-        if (settings.pageSize > 65536) {
-            throw new Error('pageSize cannot be larger than 65536'); // Technically not possible because record_nr references are 16 bits
-        }
 
         this.name = name;
         this.settings = settings; // uses maxInlineValueSize, recordSize & pageSize settings from file when existing db
@@ -857,6 +850,30 @@ export class AceBaseStorage extends Storage {
                 this.logger.error('Could not close database:', err);
             });
         });
+    }
+
+    /**
+     * Checks whether a database can be opened (or created) with given settings. Throws if not
+     */
+    private static validateSettings(name: string, settings: AceBaseStorageSettings) {
+        if (settings.maxInlineValueSize > 64) {
+            throw new Error('maxInlineValueSize cannot be larger than 64'); // This is technically not possible because we store inline length with 6 bits: range = 0 to 2^6-1 = 0 - 63 // NOTE: lengths are stored MINUS 1, because an empty value is stored as tiny value, so "a"'s stored inline length is 0, allowing values up to 64 bytes
+        }
+        if (settings.recordSize > 65536) {
+            throw new Error('recordSize cannot be larger than 65536'); // Technically not possible because setting in db is 16 bits
+        }
+        if (settings.pageSize > 65536) {
+            throw new Error('pageSize cannot be larger than 65536'); // Technically not possible because record_nr references are 16 bits
+        }
+        const fileName = `${settings.path}/${name}.acebase/${settings.type}.db`;
+        if (!fs.existsSync(fileName)) {
+            if (settings.readOnly) {
+                throw new Error(`Cannot create readonly database "${name}"`);
+            }
+            if (!fs.existsSync(settings.path)) {
+                throw new Error(`Cannot create database "${name}": storage path "${settings.path}" does not exist`);
+            }
+        }
     }
 
     get isReady() { return this._ready; }
