@@ -1,7 +1,8 @@
 import { createServer, connect, Socket } from 'net';
-import { unlink } from 'fs';
+import { unlink, mkdirSync, statSync } from 'fs';
+import { dirname } from 'path';
 import { DebugLogger, LoggerPlugin } from 'acebase-core';
-import { getSocketPath } from './shared';
+import { getSocketPaths, getPrivateSocketDir, ensurePrivateDir, isTrustedSocketPath } from './shared';
 import { AceBase, type AceBaseLocalSettings } from '../../index';
 
 const ERROR = Object.freeze({
@@ -9,6 +10,26 @@ const ERROR = Object.freeze({
     UNKNOWN: { code: 'unknown', exitCode: 3 },
     NO_DB: { code: 'no_db', exitCode: 4 },
 });
+
+/**
+ * Errors when binding a socket in the database directory that indicate its file system does not support Unix sockets,
+ * or we are not allowed to create one there. The service will fall back to the next socket path in that case.
+ */
+const UNSUPPORTED_SOCKET_ERRORS = ['EPERM', 'EACCES', 'ENOTSUP', 'EOPNOTSUPP', 'EINVAL', 'EROFS'];
+
+/**
+ * Tests whether a service is listening on given socket path
+ */
+function isListening(path: string) {
+    return new Promise<boolean>(resolve => {
+        const client = connect({ path });
+        client.once('connect', () => {
+            client.destroy();
+            resolve(true);
+        });
+        client.once('error', () => resolve(false));
+    });
+}
 
 export async function startServer(
     dbFile: string,
@@ -35,8 +56,8 @@ export async function startServer(
 
     const sockets = [] as Socket[];
 
-    const socketPath = getSocketPath(dbFile);
-    logger.info(`[starting socket server on path ${socketPath}]`);
+    const socketPaths = getSocketPaths(dbFile);
+    let socketPath: string; // The path we are listening on, set by listen()
 
     const server = createServer();
 
@@ -52,6 +73,11 @@ export async function startServer(
     });
 
     server.on('error', (err: Error & { code: string }) => {
+        const nextIndex = socketPaths.indexOf(socketPath) + 1;
+        if (UNSUPPORTED_SOCKET_ERRORS.includes(err.code) && nextIndex < socketPaths.length) {
+            logger.warn(`cannot create socket ${socketPath} (${err.code}), using ${socketPaths[nextIndex]} instead. Processes of other users cannot connect to this IPC service`);
+            return listen(nextIndex);
+        }
         if (err.code === 'EADDRINUSE') {
             // Race condition: another process grabbed the socket between our pre-check and listen call.
             // Test-connect to confirm it's truly already running.
@@ -122,23 +148,59 @@ export async function startServer(
         }
     }, startupIdleTime).unref();
 
-    // Before listening, check whether a server is already running or a stale socket file exists.
-    // This is the common case on macOS: socket files persist after process exit.
-    const testClient = connect({ path: socketPath });
-    testClient.once('connect', () => {
-        testClient.destroy();
-        logger.info(`socket server already running`);
-        options.exit(ERROR.ALREADY_RUNNING.exitCode);
-    });
-    testClient.once('error', () => {
-        // Nothing is listening (file absent, stale, or ECONNREFUSED) — remove any leftover and bind
+    /**
+     * Starts listening on the socket path at given index, removes a stale socket file first
+     */
+    const listen = (index: number) => {
+        socketPath = socketPaths[index];
+        logger.info(`[starting socket server on path ${socketPath}]`);
+        const isWindows = process.platform === 'win32';
+        let socketMode: number;
+        try {
+            if (!isWindows && dirname(socketPath) === getPrivateSocketDir()) {
+                ensurePrivateDir(dirname(socketPath));
+            }
+            else if (!isWindows) {
+                // Socket in database directory. Allow the same users to connect that are allowed to write to the directory
+                mkdirSync(dirname(socketPath), { recursive: true });
+                const dirWriteBits = statSync(dirname(socketPath)).mode & 0o222;
+                socketMode = dirWriteBits | (dirWriteBits << 1); // rw for owner, group and/or others
+            }
+        }
+        catch (err) {
+            logger.error(`Failed to prepare socket directory: ${err.message}`);
+            return options.exit(ERROR.UNKNOWN.exitCode);
+        }
         unlink(socketPath, (unlinkErr) => {
             if (unlinkErr && (unlinkErr as NodeJS.ErrnoException).code !== 'ENOENT') {
                 logger.error(`Failed to remove stale socket: ${unlinkErr.message}`);
                 options.exit(ERROR.UNKNOWN.exitCode);
                 return;
             }
-            server.listen({ path: socketPath, readableAll: true, writableAll: true });
+            if (typeof socketMode === 'number') {
+                // Use umask to create the socket with the right permissions, chmod after creation would allow connections in between
+                const umask = process.umask(0o777 & ~socketMode);
+                try {
+                    server.listen({ path: socketPath });
+                }
+                finally {
+                    process.umask(umask);
+                }
+            }
+            else {
+                server.listen({ path: socketPath });
+            }
         });
-    });
+    };
+
+    // Before listening, check whether a server is already running on any of the socket paths, or a stale socket file exists.
+    // This is the common case on macOS: socket files persist after process exit.
+    for (const path of socketPaths) {
+        if (isTrustedSocketPath(path) && await isListening(path)) {
+            logger.info(`socket server already running`);
+            return options.exit(ERROR.ALREADY_RUNNING.exitCode);
+        }
+    }
+    // Nothing is listening (file absent, stale, or ECONNREFUSED) — remove any leftover and bind
+    listen(0);
 }

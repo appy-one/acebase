@@ -4,7 +4,7 @@ import { spawn } from 'child_process';
 import { AceBaseIPCPeer, IHelloMessage, IMessage } from './ipc';
 import { Storage } from '../storage/index';
 import { DebugLogger, ID, Transport } from 'acebase-core';
-import { getSocketPath, MSG_DELIMITER } from './service/shared';
+import { getSocketPaths, isTrustedSocketPath, MSG_DELIMITER } from './service/shared';
 import { startServer } from './service/index';
 export { Server as NetIPCServer } from 'net';
 
@@ -41,7 +41,7 @@ export class IPCSocketPeer extends AceBaseIPCPeer {
         this.ipcType = 'node.socket';
 
         const dbFile = resolvePath(storage.path, `${storage.settings.type}.db`);
-        const socketPath = getSocketPath(dbFile);
+        const socketPaths = getSocketPaths(dbFile);
 
         /** Adds an event handler that is automatically removed upon IPC exit */
         const bindEventHandler = (target: EventEmitterLike, event: string, handler: (...args: any[]) => any) => {
@@ -175,16 +175,36 @@ export class IPCSocketPeer extends AceBaseIPCPeer {
                 socket?.destroy();
             });
 
-            const connectSocket = async (path: string) => {
-                const tryConnect = async (tries: number): Promise<Socket | null> => {
+            /**
+             * Connects to the first socket path the service is listening on. Uses the same order the service uses to pick its path
+             */
+            const connectFirst = async (paths: string[]) => {
+                let error: Error = new Error('no trusted socket path available');
+                for (const path of paths) {
+                    if (!isTrustedSocketPath(path)) {
+                        this.logger.warn(`[IPC ${ipcSettings.ipcName}] not connecting to socket ${path}: its directory is not private`);
+                        continue;
+                    }
+                    const s = connect({ path });
                     try {
-                        if (this._exiting) { return null; }
-                        const s = connect({ path });
                         await new Promise<void>((resolve, reject) => {
                             s.once('error', reject).unref();
                             s.once('connect', resolve).unref();
                         });
                         return s;
+                    }
+                    catch (err) {
+                        error = err;
+                    }
+                }
+                throw error;
+            };
+
+            const connectSocket = async (paths: string[]) => {
+                const tryConnect = async (tries: number): Promise<Socket | null> => {
+                    try {
+                        if (this._exiting) { return null; }
+                        return await connectFirst(paths);
                     }
                     catch (err) {
                         if (tries < 100) {
@@ -223,7 +243,7 @@ export class IPCSocketPeer extends AceBaseIPCPeer {
                     queue.unshift(helloMsg);
                     this.resendPendingRequests(request => queue.some(m => m.type === request.type && (m as typeof request).id === request.id));
                     startService();
-                    connectSocket(path).catch(err => {
+                    connectSocket(paths).catch(err => {
                         this.logger.error(`[IPC ${ipcSettings.ipcName}] peer ${this.id} failed to reconnect to the service: ${err.message}`);
                     });
                 });
@@ -263,7 +283,7 @@ export class IPCSocketPeer extends AceBaseIPCPeer {
                 }
                 connected = true;
             };
-            connectSocket(socketPath).catch(err => {
+            connectSocket(socketPaths).catch(err => {
                 this.logger.error(`[IPC ${ipcSettings.ipcName}] peer ${this.id} failed to connect to the service: ${err.message}`);
             });
         }
