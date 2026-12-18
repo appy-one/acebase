@@ -107,8 +107,7 @@
     "jasmine": "^3.7.0",
     "terser": "^5.15.0",
     "tsc-esm-fix": "^2.20.5",
-    "typescript": "^5.0.4",
-    "ws": "^8.23.3"
+    "typescript": "^5.0.4"
   },
   "funding": [
     {
