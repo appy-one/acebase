@@ -147,7 +147,7 @@ describe('DataProxy', () => {
         await proxy1.destroy();
         await proxy2.destroy();
 
-        removeDB();
+        await removeDB();
     }, 60000);
 
     it('Proxy2', async() => {
@@ -200,7 +200,7 @@ describe('DataProxy', () => {
         expect(book3Mutation.remote).toBeTrue();
         expect(book3Mutation.val).toEqual(book3);
 
-        removeDB();
+        await removeDB();
     });
 
     it('Proxy3', async() => {
@@ -220,7 +220,7 @@ describe('DataProxy', () => {
         const movieIDs = Object.keys(proxy.value);
         const aMovie = proxy.value[movieIDs[0]];
 
-        removeDB();
+        await removeDB();
     });
 
     it('OrderedCollectionProxy', async () => {
@@ -352,7 +352,7 @@ describe('DataProxy', () => {
 
         // Cleanup
         subscription.unsubscribe();
-        removeDB();
+        await removeDB();
     });
 
     it('proxy with cursor', async() => {
@@ -392,6 +392,6 @@ describe('DataProxy', () => {
 
         expect(cursors.length).toEqual(3);
 
-        removeDB();
+        await removeDB();
     });
 });
