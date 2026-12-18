@@ -2,6 +2,7 @@ import { ID, Utils } from 'acebase-core';
 import { AceBaseIPCPeer, IMessage } from './ipc';
 import { Storage } from '../storage';
 import * as http from 'http';
+import * as https from 'https';
 
 import type * as wsTypes from 'ws'; // @types/ws must always available
 
@@ -17,11 +18,13 @@ export interface RemoteIPCServerConfig {
 }
 
 const masterPeerId = '[master]';
-const WS_CLOSE_PING_TIMEOUT = 1;
-const WS_CLOSE_PROCESS_EXIT = 2;
-// const WS_CLOSE_UNAUTHORIZED = 3;
-// const WS_CLOSE_WRONG_CLIENT = 4;
-// const WS_CLOSE_SERVER_ERROR = 5;
+// Custom close codes must be in the 4000-4999 range reserved for private use, ws.close throws on invalid codes
+// See RFC 6455 section 7.4.2: https://datatracker.ietf.org/doc/html/rfc6455#section-7.4.2
+const WS_CLOSE_PING_TIMEOUT = 4001;
+const WS_CLOSE_PROCESS_EXIT = 4002;
+// const WS_CLOSE_UNAUTHORIZED = 4003;
+// const WS_CLOSE_WRONG_CLIENT = 4004;
+// const WS_CLOSE_SERVER_ERROR = 4005;
 
 /**
  * Remote IPC using an external server. Database changes and events will be synchronized automatically.
@@ -113,10 +116,22 @@ export class RemoteIPCPeer extends AceBaseIPCPeer {
         super(storage, config.role === 'master' ? masterPeerId : ID.generate(), config.dbname);
         this.masterPeerId = masterPeerId;
 
+        // Close connection if we're exiting
+        process.once('exit', () => {
+            this.ws?.close(WS_CLOSE_PROCESS_EXIT);
+        });
+
         this.connect().catch(err => {
             this.logger.error(err.message);
             this.exit();
         });
+    }
+
+    /**
+     * Query string parameter with the secret token, or an empty string if no token was configured
+     */
+    private get tokenParam() {
+        return typeof this.config.token === 'string' ? `&t=${encodeURIComponent(this.config.token)}` : '';
     }
 
     private async connect(options?: { maxRetries?: number }) {
@@ -130,7 +145,7 @@ export class RemoteIPCPeer extends AceBaseIPCPeer {
         })();
         return new Promise<void>((resolve, reject) => {
             let connected = false;
-            this.ws = new ws.WebSocket(`ws${this.config.ssl ? 's' : ''}://${this.config.host || 'localhost'}:${this.config.port}/${this.config.dbname}/connect?v=${this.version}&id=${this.id}&t=${this.config.token}`); // &role=${this.config.role}
+            this.ws = new ws.WebSocket(`ws${this.config.ssl ? 's' : ''}://${this.config.host || 'localhost'}:${this.config.port}/${this.config.dbname}/connect?v=${this.version}&id=${this.id}${this.tokenParam}`); // &role=${this.config.role}
 
             // Handle connection success
             this.ws.addEventListener('open', async (/*event*/) => {
@@ -160,6 +175,7 @@ export class RemoteIPCPeer extends AceBaseIPCPeer {
             this.ws.addEventListener('error', event => {
                 if (!connected) {
                     // We had no connection yet
+                    clearInterval(pingInterval);
                     if (event.message.includes('403')) {
                         reject(new Error('Cannot connect to IPC server: unauthorized'));
                     }
@@ -169,12 +185,11 @@ export class RemoteIPCPeer extends AceBaseIPCPeer {
                     else if (event.message.includes('500')) {
                         reject(new Error('Cannot connect to IPC server: server error'));
                     }
-                    else if (typeof options?.maxRetries === 'undefined' || typeof options?.maxRetries === 'number' && options?.maxRetries > 0) {
+                    else if (typeof options?.maxRetries !== 'number' || options.maxRetries > 0) {
                         const retryMs = 1000; // ms
                         this.logger.error(`Unable to connect to remote IPC server (${event.message}). Trying again in ${retryMs}ms`);
-                        const retryOptions:{ maxRetries?: number } = {};
-                        if (typeof typeof options?.maxRetries === 'number') { retryOptions.maxRetries = options.maxRetries-1; }
-                        const timeout = setTimeout(() => { this.connect(retryOptions); }, retryMs);
+                        const retryOptions: { maxRetries?: number } = typeof options?.maxRetries === 'number' ? { maxRetries: options.maxRetries - 1 } : {};
+                        const timeout = setTimeout(() => { this.connect(retryOptions).then(resolve, reject); }, retryMs);
                         timeout.unref?.();
                     }
                     else {
@@ -199,11 +214,6 @@ export class RemoteIPCPeer extends AceBaseIPCPeer {
             }, 500);
             pingInterval.unref?.();
 
-            // Close connection if we're exiting
-            process.once('exit', () => {
-                this.ws.close(WS_CLOSE_PROCESS_EXIT);
-            });
-
             // Handle disconnect
             this.ws.addEventListener('close', (/*event*/) => {
                 // Disconnected. Try reconnecting immediately
@@ -212,14 +222,16 @@ export class RemoteIPCPeer extends AceBaseIPCPeer {
                 this.logger.error(`Connection to remote IPC server was lost. Trying to reconnect`);
                 clearInterval(pingInterval);
                 this.storage.invalidateCache?.(true, '', true, 'ipc_ws_disconnect'); // Make sure the entire cache is invalidated (AceBase storage has such cache)
-                this.connect();
+                this.connect().catch(err => {
+                    this.logger.error(err.message);
+                    this.exit();
+                });
             });
 
             // Handle incoming messages
             this.ws.addEventListener('message', async event => {
                 lastMessageReceived = Date.now();
                 let str = event.data.toString();
-                console.log(str);
                 if (str === 'pong') {
                     // We got a ping reply from the server
                     return;
@@ -249,7 +261,7 @@ export class RemoteIPCPeer extends AceBaseIPCPeer {
                     // Large message we have to fetch
                     const msgId = str.slice(4);
                     try {
-                        str = await this.fetch('GET', `/${this.config.dbname}/receive?id=${this.id}&msg=${msgId}&t=${this.config.token}`);
+                        str = await this.fetch('GET', `/${this.config.dbname}/receive?id=${this.id}&msg=${msgId}${this.tokenParam}`);
                         const msg = JSON.parse(str);
                         super.handleMessage(msg);
                     }
@@ -281,7 +293,9 @@ export class RemoteIPCPeer extends AceBaseIPCPeer {
             this.pending.out.push(json);
         }
         else if (json.length > this.maxPayload) {
-            this.fetch('POST', `/${this.dbname}/send?id=${this.id}&t=${this.config.token}`, json);
+            this.fetch('POST', `/${this.dbname}/send?id=${this.id}${this.tokenParam}`, json).catch(err => {
+                this.logger.error(`Failed to send message:`, err);
+            });
         }
         else {
             this.ws.send(json);
@@ -299,10 +313,10 @@ export class RemoteIPCPeer extends AceBaseIPCPeer {
                 'Content-Length': Buffer.byteLength(postData || ''),
             },
         };
+        // Use https if configured, so the token and payload are never sent in cleartext
+        const request = this.config.ssl ? https.request : http.request;
         return await new Promise<string>((resolve, reject) => {
-            const req = http.request(options, (res) => {
-                // console.log(`STATUS: ${res.statusCode}`);
-                // console.log(`HEADERS: ${JSON.stringify(res.headers)}`);
+            const req = request(options, (res) => {
                 res.setEncoding('utf8');
 
                 let data = '';
@@ -310,14 +324,22 @@ export class RemoteIPCPeer extends AceBaseIPCPeer {
                     data += chunk;
                 });
                 res.on('end', () => {
-                    resolve(data);
+                    if (res.statusCode >= 200 && res.statusCode < 300) {
+                        resolve(data);
+                    }
+                    else {
+                        reject(new Error(`IPC server responded with ${res.statusCode} ${res.statusMessage}`));
+                    }
                 });
+                res.on('error', reject);
             });
 
             req.on('error', reject);
 
             // Write data to request body
-            req.write(postData);
+            if (typeof postData === 'string') {
+                req.write(postData);
+            }
             req.end();
         });
     }
