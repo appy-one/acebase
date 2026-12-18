@@ -865,12 +865,16 @@ export class AceBaseStorage extends Storage {
         if (settings.pageSize > 65536) {
             throw new Error('pageSize cannot be larger than 65536'); // Technically not possible because record_nr references are 16 bits
         }
+        if (!pfs.fs?.existsSync) {
+            // No (synchronous) Node.js file system, eg in the browser. Existence is checked asynchronously when opening the database
+            return;
+        }
         const fileName = `${settings.path}/${name}.acebase/${settings.type}.db`;
-        if (!fs.existsSync(fileName)) {
+        if (!pfs.fs.existsSync(fileName)) {
             if (settings.readOnly) {
                 throw new Error(`Cannot create readonly database "${name}"`);
             }
-            if (!fs.existsSync(settings.path)) {
+            if (!pfs.fs.existsSync(settings.path)) {
                 throw new Error(`Cannot create database "${name}": storage path "${settings.path}" does not exist`);
             }
         }
