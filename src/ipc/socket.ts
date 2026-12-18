@@ -2,7 +2,7 @@ import { Socket, connect, Server } from 'net';
 import { resolve as resolvePath, join as joinPaths } from 'path';
 import { spawn } from 'child_process';
 import { AceBaseIPCPeer, IHelloMessage, IMessage } from './ipc';
-import { Storage } from '../storage/index';
+import { Storage, StorageSettings } from '../storage/index';
 import { DebugLogger, ID, Transport } from 'acebase-core';
 import { getSocketPath, MSG_DELIMITER } from './service/shared';
 import { startServer } from './service/index';
@@ -41,6 +41,10 @@ export class IPCSocketPeer extends AceBaseIPCPeer {
         this.ipcType = 'node.socket';
 
         const dbFile = resolvePath(storage.path, `${storage.settings.type}.db`);
+
+        // Settings the service must use if it creates the database (it is the master, so it creates new databases)
+        const { recordSize, pageSize, maxInlineValueSize } = storage.settings as StorageSettings & { recordSize?: number, pageSize?: number };
+        const createSettings = { recordSize, pageSize, maxInlineValueSize };
         const socketPath = getSocketPath(dbFile);
 
         /** Adds an event handler that is automatically removed upon IPC exit */
@@ -62,6 +66,7 @@ export class IPCSocketPeer extends AceBaseIPCPeer {
                 // Easy debugging option: start the IPC service in this process
                 startServer(dbFile, {
                     maxIdleTime: 0,
+                    createSettings,
                     logLevel: this.logger instanceof DebugLogger ? this.logger.level : 'warn',
                     ...(ipcSettings.loggerPluginPath && { loggerPluginPath: ipcSettings.loggerPluginPath }),
                     exit: (code) => {
@@ -76,6 +81,9 @@ export class IPCSocketPeer extends AceBaseIPCPeer {
                     ...(this.logger instanceof DebugLogger ? ['--loglevel', this.logger.level] : []),
                     ...(ipcSettings.loggerPluginPath ? ['--logger', ipcSettings.loggerPluginPath] : []),
                     '--maxidletime', ipcSettings.maxIdleTime?.toString() ?? '0', // Use maxIdleTime 0 to allow tests to remove database files when done
+                    ...(typeof recordSize === 'number' ? ['--recordsize', recordSize.toString()] : []),
+                    ...(typeof pageSize === 'number' ? ['--pagesize', pageSize.toString()] : []),
+                    ...(typeof maxInlineValueSize === 'number' ? ['--maxinlinevaluesize', maxInlineValueSize.toString()] : []),
                 ];
                 const service = spawn(process.execPath, args, { detached: true, stdio: 'ignore' });
                 service.unref(); // Process is detached and allowed to keep running after we exit. Do not keep a reference to it, possibly preventing app exit.

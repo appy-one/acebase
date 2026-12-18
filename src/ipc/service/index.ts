@@ -17,6 +17,8 @@ export async function startServer(
         loggerPluginPath?: string,
         logLevel: AceBaseLocalSettings['logLevel'],
         maxIdleTime: number,
+        /** settings to use if the service creates the database. Existing databases use the settings stored in the file */
+        createSettings?: { recordSize?: number, pageSize?: number, maxInlineValueSize?: number },
         exit: (code: number) => void
     }
 ) {
@@ -48,7 +50,7 @@ export async function startServer(
         });
 
         // Start the "master" IPC client
-        db = new AceBase(dbName, { logLevel: options.logLevel, logger, storage: { type: storageType, path: storagePath, ipc: server } });
+        db = new AceBase(dbName, { logLevel: options.logLevel, logger, storage: { ...options.createSettings, type: storageType, path: storagePath, ipc: server } });
     });
 
     server.on('error', (err: Error & { code: string }) => {
