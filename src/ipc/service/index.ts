@@ -45,6 +45,8 @@ export async function startServer(
         loggerPluginPath?: string,
         logLevel: AceBaseLocalSettings['logLevel'],
         maxIdleTime: number,
+        /** custom socket path to use instead of the default, see `IPCSocketSettings.socketPath` */
+        socketPath?: string,
         exit: (code: number) => void
     }
 ) {
@@ -63,8 +65,8 @@ export async function startServer(
 
     const sockets = [] as Socket[];
 
-    const socketPath = getSocketPath(dbFile);
-    const socketPathError = getSocketPathError(socketPath);
+    const socketPath = getSocketPath(dbFile, options.socketPath);
+    const socketPathError = getSocketPathError(socketPath, !!options.socketPath);
     if (socketPathError) {
         logger.error(socketPathError);
         return options.exit(ERROR.UNSUPPORTED.exitCode);
@@ -176,8 +178,9 @@ export async function startServer(
     let socketMode: number;
     if (process.platform !== 'win32') {
         try {
-            // Allow the same users to connect that are allowed to write to the database directory
-            mkdirSync(dirname(socketPath), { recursive: true });
+            // Allow the same users to connect that are allowed to write to the socket's directory (the database directory,
+            // unless a custom socket path is used). Create a missing custom socket directory as private directory
+            mkdirSync(dirname(socketPath), { recursive: true, ...(options.socketPath && { mode: 0o700 }) });
             const dirWriteBits = statSync(dirname(socketPath)).mode & 0o222;
             socketMode = dirWriteBits | (dirWriteBits << 1); // rw for owner, group and/or others
         }

@@ -9,14 +9,16 @@ import { type AceBaseLocalSettings } from '../../';
                 case '--loglevel': settings.logLevel = args[i + 1] as AceBaseLocalSettings['logLevel']; break;
                 case '--maxidletime': settings.maxIdleTime = parseInt(args[i + 1]); break;
                 case '--logger': settings.loggerPluginPath = args[i + 1]; break;
+                case '--socketpath': settings.socketPath = args[i + 1]; break;
             }
             return settings;
-        }, { logLevel: 'log', maxIdleTime: 5000 } as { loggerPluginPath?: string, logLevel: AceBaseLocalSettings['logLevel'], maxIdleTime: number });
+        }, { logLevel: 'log', maxIdleTime: 5000 } as { loggerPluginPath?: string, logLevel: AceBaseLocalSettings['logLevel'], maxIdleTime: number, socketPath?: string });
 
         await startServer(dbFile, {
             loggerPluginPath: settings.loggerPluginPath,
             logLevel: settings.logLevel,
             maxIdleTime: settings.maxIdleTime,
+            socketPath: settings.socketPath,
             exit: (code) => {
                 process.exit(code);
             },

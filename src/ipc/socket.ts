@@ -30,7 +30,7 @@ export class IPCSocketPeer extends AceBaseIPCPeer {
 
     public server?: Server;
 
-    constructor(storage: Storage, ipcSettings: { ipcName: string; server: Server | null; maxIdleTime?: number; loggerPluginPath?: string }) {
+    constructor(storage: Storage, ipcSettings: { ipcName: string; server: Server | null; maxIdleTime?: number; loggerPluginPath?: string; socketPath?: string }) {
 
         const isMaster = storage.settings.ipc instanceof Server;
         const peerId = isMaster ? masterPeerId : ID.generate();
@@ -41,8 +41,8 @@ export class IPCSocketPeer extends AceBaseIPCPeer {
         this.ipcType = 'node.socket';
 
         const dbFile = resolvePath(storage.path, `${storage.settings.type}.db`);
-        const socketPath = getSocketPath(dbFile);
-        const socketPathError = getSocketPathError(socketPath);
+        const socketPath = getSocketPath(dbFile, ipcSettings.socketPath);
+        const socketPathError = !isMaster && getSocketPathError(socketPath, !!ipcSettings.socketPath);
         if (socketPathError) {
             throw new Error(socketPathError);
         }
@@ -74,6 +74,7 @@ export class IPCSocketPeer extends AceBaseIPCPeer {
                     maxIdleTime: 0,
                     logLevel: this.logger instanceof DebugLogger ? this.logger.level : 'warn',
                     ...(ipcSettings.loggerPluginPath && { loggerPluginPath: ipcSettings.loggerPluginPath }),
+                    ...(ipcSettings.socketPath && { socketPath: ipcSettings.socketPath }),
                     exit: (code) => {
                         this.logger.info(`[IPC ${ipcSettings.ipcName}] service exited with code ${code}`);
                     },
@@ -85,6 +86,7 @@ export class IPCSocketPeer extends AceBaseIPCPeer {
                     dbFile,
                     ...(this.logger instanceof DebugLogger ? ['--loglevel', this.logger.level] : []),
                     ...(ipcSettings.loggerPluginPath ? ['--logger', ipcSettings.loggerPluginPath] : []),
+                    ...(ipcSettings.socketPath ? ['--socketpath', ipcSettings.socketPath] : []),
                     '--maxidletime', ipcSettings.maxIdleTime?.toString() ?? '0', // Use maxIdleTime 0 to allow tests to remove database files when done
                 ];
                 const service = spawn(process.execPath, args, { detached: true, stdio: 'ignore' });

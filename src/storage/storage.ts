@@ -65,7 +65,7 @@ export class Storage extends SimpleEventEmitter {
             const ipcSettings = {
                 ipcName,
                 server: settings.ipc instanceof NetIPCServer ? settings.ipc : null,
-                ...(ipcSocketSettings && { maxIdleTime: ipcSocketSettings.maxIdleTime, loggerPluginPath: ipcSocketSettings.loggerPluginPath }),
+                ...(ipcSocketSettings && { maxIdleTime: ipcSocketSettings.maxIdleTime, loggerPluginPath: ipcSocketSettings.loggerPluginPath, socketPath: ipcSocketSettings.socketPath }),
             };
             this.ipc = new IPCSocketPeer(this, ipcSettings);
         }

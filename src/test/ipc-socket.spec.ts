@@ -1,5 +1,5 @@
 import { existsSync } from 'fs';
-import { chmod, rm } from 'fs/promises';
+import { chmod, mkdir, mkdtemp, rm } from 'fs/promises';
 import { join } from 'path';
 import { AceBase, ID } from '..';
 import { TEMP_DB_PATH } from './tempdb';
@@ -61,5 +61,37 @@ describe('Socket IPC service', () => {
         finally {
             await chmod(dir, 0o755);
         }
+    });
+
+    it('uses a custom socket path, eg for a database path that is too long', async () => {
+        // Database in a directory with a path that is too long for the default socket path
+        const longPath = join(TEMP_DB_PATH, `${dbname}-${'x'.repeat(100)}`);
+        const socketDir = await mkdtemp(join(TEMP_DB_PATH, 'acebase-test-'));
+        await mkdir(longPath);
+        try {
+            const socketPath = join(socketDir, 'db.sock');
+            const options = { storage: { path: longPath, ipc: { role: 'socket' as const, socketPath } }, transactions: { log: true }, logLevel: 'error' as const };
+            const db = new AceBase(dbname, options);
+            await db.ready();
+            await db.ref('test').set({ text: 'written' });
+            expect((await db.ref('test/text').get()).val()).toBe('written');
+
+            // Transaction log storage uses its own socket
+            expect(existsSync(socketPath)).toBeTrue();
+            expect(existsSync(join(socketDir, 'db-transaction.sock'))).toBeTrue();
+            expect(existsSync(join(longPath, `${dbname}.acebase`, 'data.sock'))).toBeFalse();
+            await db.close();
+            expect(await waitFor(() => !existsSync(socketPath), 10000)).toBeTrue();
+        }
+        finally {
+            await rm(longPath, { recursive: true, force: true });
+            await rm(socketDir, { recursive: true, force: true });
+        }
+    }, 20000);
+
+    it('refuses a custom socket path in a directory that is writable by all users', () => {
+        // /tmp is writable by all users (with sticky bit)
+        expect(() => new AceBase(dbname, { storage: { path: TEMP_DB_PATH, ipc: { role: 'socket', socketPath: '/tmp/acebase-test.sock' } }, logLevel: 'error' }))
+            .toThrowError(/writable by all users/);
     });
 });
