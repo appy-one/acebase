@@ -478,6 +478,20 @@ export class FullTextIndex extends DataIndex {
                 });
             }
         }
+        else if (op === 'fulltext:!contains') {
+            // Same as fulltext:!contains queries: the text must not have any of the words or "phrases".
+            // With OR, this must be true for one of the parts
+            const textWords = textInfo.toSequence();
+            const hasPhrase = (phrase: string[]) => textWords.some((word, i) => phrase.every((phraseWord, j) => textWords[i + j] === phraseWord));
+            return val.split(' OR ').some(val => {
+                const phrases = [] as string[][];
+                const words = val.replace(/"(.+?)"/g, (match, phrase: string) => {
+                    phrases.push(this.getTextInfo(phrase, locale).toArray());
+                    return '';
+                });
+                return !phrases.some(hasPhrase) && this.getTextInfo(words, locale).toArray().every(word => !textInfo.words.has(word));
+            });
+        }
     }
 
     async handleRecordUpdate(path: string, oldValue: any, newValue: any): Promise<void> {

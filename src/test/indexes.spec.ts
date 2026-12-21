@@ -307,6 +307,7 @@ describe('Fulltext index', () => {
 
 describe('Fulltext index phrases', () => {
     let db: AceBase, removeDB: () => Promise<void>;
+    let index: FullTextIndex;
 
     beforeAll(async () => {
         ({ db, removeDB } = await createTempDB());
@@ -317,7 +318,7 @@ describe('Fulltext index phrases', () => {
             apart: { text: 'Brown bread, quick snacks, some brown rice and a quick tea' },
             reversed: { text: 'The fox is brown quick and lazy' },
         });
-        await db.indexes.create('texts', 'text', { type: 'fulltext' });
+        index = await db.indexes.create('texts', 'text', { type: 'fulltext' }) as unknown as FullTextIndex;
     });
 
     const find = async (text: string) => {
@@ -377,8 +378,59 @@ describe('Fulltext index phrases', () => {
         expect(await findNot('quick brown')).toEqual([]);
     });
 
+    it('fulltext:!contains test() gives the same results as the query', async () => {
+        // Live queries use test() to check if changed records match
+        const texts = (await db.ref('texts').get()).val() as Record<string, { text: string }>;
+        for (const text of ['rice', 'rice dog', '"quick brown"', '"brown rice" lazy', 'quick OR rice']) {
+            const tested = Object.keys(texts).filter(key => index.test(texts[key], 'fulltext:!contains', text)).sort();
+            expect(tested).withContext(text).toEqual(await findNot(text));
+        }
+    });
+
     afterAll(async () => {
         await removeDB();
+    });
+});
+
+describe('Fulltext index live query', () => {
+    let db: AceBase, removeDB: () => Promise<void>;
+
+    beforeAll(async () => {
+        ({ db, removeDB } = await createTempDB());
+
+        await db.ref('texts').set({
+            fox: { text: 'The quick brown fox' },
+            dog: { text: 'The lazy dog' },
+        });
+        await db.indexes.create('texts', 'text', { type: 'fulltext' });
+    });
+
+    afterAll(async () => {
+        await removeDB();
+    });
+
+    it('gets events for fulltext:!contains', async () => {
+        const events = [] as string[];
+        const query = db.query('texts').filter('text', 'fulltext:!contains', 'fox')
+            .on('add', match => { events.push(`add ${match.ref.key}`); })
+            .on('change', match => { events.push(`change ${match.ref.key}`); })
+            .on('remove', match => { events.push(`remove ${match.ref.key}`); });
+        const snaps = await query.get();
+        expect(snaps.map(snap => snap.key)).toEqual(['dog']);
+
+        // Wait a few ms after each update for the events to fire
+        const wait = () => new Promise(resolve => setTimeout(resolve, 10));
+        await db.ref('texts/cat').set({ text: 'A sleepy cat' });
+        await wait();
+        await db.ref('texts/dog').update({ text: 'The lazy old dog' });
+        await wait();
+        await db.ref('texts/dog').update({ text: 'The lazy dog sees a fox' });
+        await wait();
+        await db.ref('texts/fox').update({ text: 'The quick brown cat' });
+        await wait();
+        await query.stop();
+
+        expect(events).toEqual(['add cat', 'change dog', 'remove dog', 'add fox']);
     });
 });
 
