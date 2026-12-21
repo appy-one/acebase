@@ -1,5 +1,5 @@
 import { createHash } from 'crypto';
-import { lstatSync, mkdirSync } from 'fs';
+import { linkSync, lstatSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { dirname, join } from 'path';
 
@@ -97,6 +97,132 @@ export function ensurePrivateDir(dir: string) {
     }
     if (!isPrivateDir(dir)) {
         throw new Error(`Failed to create IPC socket directory "${dir}"`);
+    }
+}
+
+/**
+ * Returns the path of the lock file the IPC service holds while it is the master of a database: `[type].ipclock` in the
+ * database directory. The lock makes sure there is only 1 master per database, even if processes cannot reach each
+ * other's IPC service. That can happen when processes of different users cannot share a socket in the database directory,
+ * or when the database is opened through different paths (eg a symlink). Not used on Windows, where the single named pipe
+ * of a database (shared by all users) makes sure of that.
+ */
+export function getIPCLockPath(dbFile: string) {
+    return dbFile.replace(/\.db$/, '') + '.ipclock';
+}
+
+/**
+ * Checks whether a process is running. Also works for processes of other users: signal 0 is not delivered, but
+ * fails with EPERM instead of ESRCH if the process exists and we are not allowed to signal it.
+ */
+function isProcessAlive(pid: number) {
+    try {
+        process.kill(pid, 0);
+        return true;
+    }
+    catch (err) {
+        return err.code === 'EPERM';
+    }
+}
+
+/**
+ * Reads the content of a lock file, returns null if it does not exist
+ */
+function readLock(path: string) {
+    try {
+        return readFileSync(path, 'utf8');
+    }
+    catch (err) {
+        if (err.code === 'ENOENT') { return null; }
+        throw err;
+    }
+}
+
+/**
+ * Returns the pid of the running process that holds the IPC lock, or null if the lock is not held (or stale)
+ */
+export function getIPCLockHolder(lockPath: string) {
+    const pid = parseInt(readLock(lockPath));
+    return pid > 0 && isProcessAlive(pid) ? pid : null;
+}
+
+/**
+ * Tries to acquire the IPC lock for the current process. Takes over the lock if the process that held it is not running
+ * anymore. Returns false if another running process holds the lock.
+ */
+export function acquireIPCLock(lockPath: string) {
+    // Write our pid to a temporary file first, then hard link it to the lock path. Linking fails if the lock exists, and
+    // other processes will never see an empty lock file while it is being written
+    const content = process.pid.toString();
+    const tempPath = `${lockPath}.${process.pid}.tmp`;
+    writeFileSync(tempPath, content);
+    try {
+        for (let attempt = 0; attempt < 3; attempt++) {
+            try {
+                linkSync(tempPath, lockPath);
+                return true;
+            }
+            catch (err) {
+                if (err.code !== 'EEXIST') { throw err; }
+            }
+            const current = readLock(lockPath);
+            if (current === null) {
+                continue; // Lock was released in the meantime, try again
+            }
+            const pid = parseInt(current);
+            if (pid > 0 && isProcessAlive(pid)) {
+                return false;
+            }
+
+            // Stale lock of a process that is not running anymore. Move it out of the way, and check whether it was
+            // still the same stale lock: another process might have taken it over in the meantime
+            const stalePath = `${lockPath}.${process.pid}.stale`;
+            try {
+                renameSync(lockPath, stalePath);
+            }
+            catch (err) {
+                if (err.code === 'ENOENT') { continue; } // Removed by another process
+                throw err;
+            }
+            const moved = readLock(stalePath);
+            if (moved === current) {
+                unlinkSync(stalePath);
+                continue; // Try again
+            }
+            // We moved the new lock of another process that took over the stale lock. Put it back (fails if yet another
+            // process created a lock in the meantime) and let that process be the master
+            try {
+                linkSync(stalePath, lockPath);
+            }
+            catch {
+                // Ignore
+            }
+            unlinkSync(stalePath);
+            return false;
+        }
+        return false;
+    }
+    finally {
+        try {
+            unlinkSync(tempPath);
+        }
+        catch {
+            // Ignore
+        }
+    }
+}
+
+/**
+ * Releases the IPC lock, if it is held by the current process
+ */
+export function releaseIPCLock(lockPath: string) {
+    try {
+        if (readLock(lockPath) === process.pid.toString()) {
+            unlinkSync(lockPath);
+        }
+    }
+    catch {
+        // Ignore
     }
 }
 

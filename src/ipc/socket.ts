@@ -4,7 +4,7 @@ import { spawn } from 'child_process';
 import { AceBaseIPCPeer, IHelloMessage, IMessage } from './ipc';
 import { Storage } from '../storage/index';
 import { DebugLogger, ID, Transport } from 'acebase-core';
-import { getSocketPaths, isTrustedSocketPath, MSG_DELIMITER } from './service/shared';
+import { getSocketPaths, isTrustedSocketPath, getIPCLockPath, getIPCLockHolder, MSG_DELIMITER } from './service/shared';
 import { startServer } from './service/index';
 export { Server as NetIPCServer } from 'net';
 
@@ -217,6 +217,13 @@ export class IPCSocketPeer extends AceBaseIPCPeer {
                             await new Promise(resolve => setTimeout(resolve, 100));
                             return tryConnect(tries + 1);
                         }
+                        const lockHolder = getIPCLockHolder(getIPCLockPath(dbFile));
+                        if (lockHolder !== null) {
+                            // Another IPC service is the master of this database, but we cannot reach it
+                            err = new Error(`Database "${dbFile}" is in use by IPC service process ${lockHolder}, which is not listening on socket ${paths.join(' or ')}. `
+                                + `Processes of different users can only share a database if they can use the socket in the database directory: it must be writable for all of them, `
+                                + `its path must not be too long for a Unix socket, and the file system must support Unix sockets. (${err.message})`);
+                        }
                         this.logger.error(`[IPC ${ipcSettings.ipcName}] peer ${this.id} cannot connect to service: ${err.message}`);
                         throw err;
                     }
@@ -245,6 +252,7 @@ export class IPCSocketPeer extends AceBaseIPCPeer {
                     startService();
                     connectSocket(paths).catch(err => {
                         this.logger.error(`[IPC ${ipcSettings.ipcName}] peer ${this.id} failed to reconnect to the service: ${err.message}`);
+                        this.failConnection(err);
                     });
                 });
 
@@ -285,6 +293,7 @@ export class IPCSocketPeer extends AceBaseIPCPeer {
             };
             connectSocket(socketPaths).catch(err => {
                 this.logger.error(`[IPC ${ipcSettings.ipcName}] peer ${this.id} failed to connect to the service: ${err.message}`);
+                this.failConnection(err);
             });
         }
 

@@ -2,13 +2,14 @@ import { createServer, connect, Socket } from 'net';
 import { unlink, mkdirSync, statSync } from 'fs';
 import { dirname } from 'path';
 import { DebugLogger, LoggerPlugin } from 'acebase-core';
-import { getSocketPaths, getPrivateSocketDir, ensurePrivateDir, isTrustedSocketPath } from './shared';
+import { getSocketPaths, getPrivateSocketDir, ensurePrivateDir, isTrustedSocketPath, getIPCLockPath, acquireIPCLock, releaseIPCLock, getIPCLockHolder } from './shared';
 import { AceBase, type AceBaseLocalSettings } from '../../index';
 
 const ERROR = Object.freeze({
     ALREADY_RUNNING: { code: 'already_running', exitCode: 2 },
     UNKNOWN: { code: 'unknown', exitCode: 3 },
     NO_DB: { code: 'no_db', exitCode: 4 },
+    LOCKED: { code: 'locked', exitCode: 5 },
 });
 
 /**
@@ -61,7 +62,44 @@ export async function startServer(
 
     const server = createServer();
 
+    // Lock file that makes sure we are the only master of the database. Other processes might not be able to reach this
+    // service, eg if they run as another user and their socket is in a private directory, and would start their own.
+    // Not needed on Windows: there is only 1 named pipe per database, shared by all users, so that is the lock
+    const useLock = process.platform !== 'win32';
+    const lockPath = getIPCLockPath(dbFile);
+    let lockAcquired = false;
+
+    /**
+     * Acquires the lock before the database is opened. Closes the server and returns false if that is not possible
+     */
+    const lock = () => {
+        if (!useLock) { return true; }
+        try {
+            mkdirSync(dirname(lockPath), { recursive: true });
+            lockAcquired = acquireIPCLock(lockPath);
+        }
+        catch (err) {
+            if (err.code !== 'EROFS') {
+                logger.error(`Failed to acquire IPC lock ${lockPath}: ${err.message}`);
+                server.close(() => options.exit(ERROR.UNKNOWN.exitCode));
+                return false;
+            }
+            // Read-only file system: the database cannot be written to, so multiple masters cannot corrupt it
+            logger.warn(`Cannot create IPC lock ${lockPath} on read-only file system`);
+            return true;
+        }
+        if (!lockAcquired) {
+            logger.error(`database is in use by IPC service process ${getIPCLockHolder(lockPath) ?? '(unknown)'}, which is not listening on socket ${socketPath}. Processes of different users must be able to use the socket in the database directory to share a database`);
+            server.close(() => options.exit(ERROR.LOCKED.exitCode));
+            return false;
+        }
+        process.on('exit', () => releaseIPCLock(lockPath));
+        return true;
+    };
+
     server.on('listening', () => {
+        if (!lock()) { return; }
+
         // Started successful
         process.on('SIGINT', () => server.close());
         process.on('exit', (code) => {
@@ -131,7 +169,8 @@ export async function startServer(
     server.on('close', () => {
         // Clean up socket file so subsequent runs don't hit EADDRINUSE
         unlink(socketPath, () => { /* ignore errors on close cleanup */ });
-        db?.close();
+        // Release the lock once the database is closed. If the process exits before that, the exit handler releases it
+        Promise.resolve(db?.close()).catch(() => { /* ignore */ }).finally(() => lockAcquired && releaseIPCLock(lockPath));
     });
 
     // Exit if no clients connect at all. With maxIdleTime 0 (exit as soon as the last client disconnects), a grace period
