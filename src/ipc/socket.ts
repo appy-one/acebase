@@ -114,6 +114,20 @@ export class IPCSocketPeer extends AceBaseIPCPeer {
         const helloMsg: IHelloMessage = { type: 'hello', from: this.id, data: undefined };
 
         /**
+         * The socket is unref'd so an open database does not prevent the process from exiting. While waiting
+         * for responses from the service, it must keep the process alive though, or it exits mid-operation.
+         */
+        let pendingRequests = false;
+        const updateSocketRef = () => {
+            if (!socket) { return; }
+            pendingRequests ? socket.ref() : socket.unref();
+        };
+        this.onPendingRequestsChange = (pending: boolean) => {
+            pendingRequests = pending;
+            updateSocketRef();
+        };
+
+        /**
          * Maps peers to IPC sockets (master only)
          */
         const peerSockets = isMaster ? new Map<string, Socket>() : null;
@@ -232,6 +246,7 @@ export class IPCSocketPeer extends AceBaseIPCPeer {
                 }
                 this.logger.info(`[IPC ${ipcSettings.ipcName}] peer ${this.id} successfully established connection to the service`);
                 socket = s;
+                updateSocketRef();
 
                 s.once('close', (hadError) => {
                     // Connection to server closed

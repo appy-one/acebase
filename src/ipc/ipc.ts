@@ -498,19 +498,34 @@ export abstract class AceBaseIPCPeer extends SimpleEventEmitter {
         if (this._connectionError) { throw this._connectionError; }
         // Send request, return result promise
         let resolve, reject;
+        const done = () => {
+            this._requests.delete(req.id);
+            if (this._requests.size === 0) { this.onPendingRequestsChange(false); }
+        };
         const promise = new Promise((rs, rj) => {
             resolve = (result: any) => {
-                this._requests.delete(req.id);
+                done();
                 rs(result);
             };
             reject = (err: Error) => {
-                this._requests.delete(req.id);
+                done();
                 rj(err);
             };
         });
         this._requests.set(req.id, { resolve, reject, request: req });
+        if (this._requests.size === 1) { this.onPendingRequestsChange(true); }
         this.sendMessage(req);
         return promise;
+    }
+
+    /**
+     * Called when this peer starts waiting for responses to its requests (`pending` is `true`), or has received
+     * responses to all of them (`pending` is `false`). Can be overridden by IPC implementations that must keep
+     * the process alive while waiting for responses.
+     */
+    // eslint-disable-next-line @typescript-eslint/no-unused-vars
+    protected onPendingRequestsChange(pending: boolean): void {
+        // Nothing to do by default
     }
 
     /**
