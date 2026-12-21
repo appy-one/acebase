@@ -9,11 +9,12 @@ import { NodeAddress } from '../../node-address';
 import { assert } from '../../assert';
 
 /**
- * Escapes LIKE wildcards (`%`, `_`) and the escape character itself in a path,
- * so it can be used as a literal prefix in a LIKE pattern with `ESCAPE '\'`.
+ * Escapes GLOB wildcards (`*`, `?`, `[`) in a path by wrapping them in brackets,
+ * so it can be used as a literal prefix in a GLOB pattern. GLOB is used instead of LIKE because
+ * LIKE ignores the case of ASCII letters, while paths are case-sensitive.
  * Pattern values must always be passed as query parameters, never interpolated.
  */
-const escapeLike = (str: string) => str.replace(/[\\%_]/g, '\\$&');
+const escapeGlob = (str: string) => str.replace(/[*?[]/g, '[$&]');
 
 export class SQLiteNodeAddress extends NodeAddress {
     constructor(containerPath: string) {
@@ -572,16 +573,16 @@ export class SQLiteStorage extends Storage {
                 // Get current child nodes in dedicated child records
                 let childRows = [];
                 if (currentIsObjectOrArray) {
-                    const p = escapeLike(path);
+                    const p = escapeGlob(path);
                     const where = path === ''
                         ? `path <> '' AND path NOT LIKE '%/%'`
-                        : `(path LIKE $child ESCAPE '\\' OR path LIKE $index ESCAPE '\\') AND path NOT LIKE $childDescendant ESCAPE '\\' AND path NOT LIKE $indexChildDescendant ESCAPE '\\' AND path NOT LIKE $indexIndexDescendant ESCAPE '\\'`;
+                        : `(path GLOB $child OR path GLOB $index) AND path NOT GLOB $childDescendant AND path NOT GLOB $indexChildDescendant AND path NOT GLOB $indexIndexDescendant`;
                     const params = path === '' ? {} : {
-                        $child: `${p}/%`,
-                        $index: `${p}[%`,
-                        $childDescendant: `${p}/%/%`,
-                        $indexChildDescendant: `${p}[%]/%`,
-                        $indexIndexDescendant: `${p}[%][%`,
+                        $child: `${p}/*`,
+                        $index: `${p}[[]*`,
+                        $childDescendant: `${p}/*/*`,
+                        $indexChildDescendant: `${p}[[]*]/*`,
+                        $indexIndexDescendant: `${p}[[]*][[]*`,
                     };
                     // TODO: add parent_path to nodes table to make query easier and faster?
                     childRows = await this._get(`SELECT path FROM nodes WHERE ${where}`, params);
@@ -695,8 +696,8 @@ export class SQLiteStorage extends Storage {
      * Deletes (dedicated) node and all subnodes without checking for existence. Use with care - all removed nodes will lose their revision stats! DOES NOT REMOVE INLINE CHILD NODES!
      */
     _deleteNode(path: string, options = { transaction: null as ReturnType<SQLiteStorage['_createTransaction']> }) {
-        const where = path === '' ? '' : `WHERE path = $path OR path LIKE $child ESCAPE '\\' OR path LIKE $index ESCAPE '\\'`;
-        const params = path === '' ? {} : { $path: path, $child: `${escapeLike(path)}/%`, $index: `${escapeLike(path)}[%` };
+        const where = path === '' ? '' : `WHERE path = $path OR path GLOB $child OR path GLOB $index`;
+        const params = path === '' ? {} : { $path: path, $child: `${escapeGlob(path)}/*`, $index: `${escapeGlob(path)}[[]*` };
         const sql = `DELETE FROM nodes ${where}`;
         if (options && options.transaction) {
             options.transaction.add(sql, params);
@@ -772,11 +773,11 @@ export class SQLiteStorage extends Storage {
                     return true;
                 }
                 // Go on... query other children
-                const prefix = escapeLike(path) + (isArray ? '[' : '/');
+                const prefix = escapeGlob(path) + (isArray ? '[[]' : '/');
                 const where = path === ''
                     ? `path <> '' AND instr(path,'/')=0 AND instr(path,'[')=0` //  AND path NOT LIKE '%/%' AND path NOT LIKE '%[%'
-                    : `path LIKE $child ESCAPE '\\' AND path NOT LIKE $childDescendant ESCAPE '\\' AND path NOT LIKE $indexDescendant ESCAPE '\\'`;
-                const params = path === '' ? {} : { $child: `${prefix}%`, $childDescendant: `${prefix}%/%`, $indexDescendant: `${prefix}%[%` };
+                    : `path GLOB $child AND path NOT GLOB $childDescendant AND path NOT GLOB $indexDescendant`;
+                const params = path === '' ? {} : { $child: `${prefix}*`, $childDescendant: `${prefix}*/*`, $indexDescendant: `${prefix}*[[]*` };
                 const q = `SELECT path, type, revision, revision_nr, created, modified FROM nodes WHERE ${where}`;
                 await this._each(q, params, row => {
                     const key = PathInfo.get(row.path).key;
@@ -823,17 +824,17 @@ export class SQLiteStorage extends Storage {
         try {
             // Get path, path/* and path[*
             let where = '';
-            const params = path === '' ? {} : { $path: path, $child: `${escapeLike(path)}/%`, $index: `${escapeLike(path)}[%` };
+            const params = path === '' ? {} : { $path: path, $child: `${escapeGlob(path)}/*`, $index: `${escapeGlob(path)}[[]*` };
             if (path === '') {
                 if (options && options.child_objects === false) {
                     where = `WHERE path='' OR type NOT IN (${VALUE_TYPES.OBJECT},${VALUE_TYPES.ARRAY})`;
                 }
             }
             else if (options && options.child_objects === false) {
-                where = `WHERE path = $path OR ((path LIKE $child ESCAPE '\\' OR path LIKE $index ESCAPE '\\') AND type NOT IN (${VALUE_TYPES.OBJECT},${VALUE_TYPES.ARRAY}))`;
+                where = `WHERE path = $path OR ((path GLOB $child OR path GLOB $index) AND type NOT IN (${VALUE_TYPES.OBJECT},${VALUE_TYPES.ARRAY}))`;
             }
             else {
-                where = `WHERE path = $path OR path LIKE $child ESCAPE '\\' OR path LIKE $index ESCAPE '\\'`;
+                where = `WHERE path = $path OR path GLOB $child OR path GLOB $index`;
             }
             let filtered = false;
             let childRows;
