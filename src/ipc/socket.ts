@@ -4,7 +4,7 @@ import { spawn } from 'child_process';
 import { AceBaseIPCPeer, IHelloMessage, IMessage } from './ipc';
 import { Storage } from '../storage/index';
 import { DebugLogger, ID, Transport } from 'acebase-core';
-import { getSocketPaths, isTrustedSocketPath, getIPCLockPath, getIPCLockHolder, isWritableDir, MSG_DELIMITER } from './service/shared';
+import { getSocketPath, getSocketPathError, isWritableDir, MSG_DELIMITER } from './service/shared';
 import { startServer } from './service/index';
 export { Server as NetIPCServer } from 'net';
 
@@ -41,7 +41,17 @@ export class IPCSocketPeer extends AceBaseIPCPeer {
         this.ipcType = 'node.socket';
 
         const dbFile = resolvePath(storage.path, `${storage.settings.type}.db`);
-        const socketPaths = getSocketPaths(dbFile);
+        const socketPath = getSocketPath(dbFile);
+        const socketPathError = getSocketPathError(socketPath);
+        if (socketPathError) {
+            throw new Error(socketPathError);
+        }
+        if (!isMaster && process.platform !== 'win32' && !isWritableDir(dirname(dbFile))) {
+            // This process can't start the IPC service (the master must be able to write the database file and create index files),
+            // and can't connect to a service started by others either: the socket is only accessible for users with write access
+            // to the database directory. (Not checked on Windows, where fs.access ignores ACLs)
+            throw new Error(`Cannot use socket IPC for database "${dbFile}": this process has no write access to the database directory`);
+        }
 
         /** Adds an event handler that is automatically removed upon IPC exit */
         const bindEventHandler = (target: EventEmitterLike, event: string, handler: (...args: any[]) => any) => {
@@ -175,36 +185,16 @@ export class IPCSocketPeer extends AceBaseIPCPeer {
                 socket?.destroy();
             });
 
-            /**
-             * Connects to the first socket path the service is listening on. Uses the same order the service uses to pick its path
-             */
-            const connectFirst = async (paths: string[]) => {
-                let error: Error = new Error('no trusted socket path available');
-                for (const path of paths) {
-                    if (!isTrustedSocketPath(path)) {
-                        this.logger.warn(`[IPC ${ipcSettings.ipcName}] not connecting to socket ${path}: its directory is not private`);
-                        continue;
-                    }
-                    const s = connect({ path });
+            const connectSocket = async (path: string) => {
+                const tryConnect = async (tries: number): Promise<Socket | null> => {
                     try {
+                        if (this._exiting) { return null; }
+                        const s = connect({ path });
                         await new Promise<void>((resolve, reject) => {
                             s.once('error', reject).unref();
                             s.once('connect', resolve).unref();
                         });
                         return s;
-                    }
-                    catch (err) {
-                        error = err;
-                    }
-                }
-                throw error;
-            };
-
-            const connectSocket = async (paths: string[]) => {
-                const tryConnect = async (tries: number): Promise<Socket | null> => {
-                    try {
-                        if (this._exiting) { return null; }
-                        return await connectFirst(paths);
                     }
                     catch (err) {
                         if (tries < 100) {
@@ -217,16 +207,9 @@ export class IPCSocketPeer extends AceBaseIPCPeer {
                             await new Promise(resolve => setTimeout(resolve, 100));
                             return tryConnect(tries + 1);
                         }
-                        const lockHolder = getIPCLockHolder(getIPCLockPath(dbFile));
-                        if (!isWritableDir(dirname(dbFile))) {
-                            // The service cannot be started by this process: it must be able to write to the database directory
-                            err = new Error(`Cannot use socket IPC for database "${dbFile}": this process has no write access to the database directory. (${err.message})`);
-                        }
-                        else if (lockHolder !== null) {
-                            // Another IPC service is the master of this database, but we cannot reach it
-                            err = new Error(`Database "${dbFile}" is in use by IPC service process ${lockHolder}, which is not listening on socket ${paths.join(' or ')}. `
-                                + `Processes of different users can only share a database if they can use the socket in the database directory: it must be writable for all of them, `
-                                + `its path must not be too long for a Unix socket, and the file system must support Unix sockets. (${err.message})`);
+                        if (process.platform !== 'win32' && err.code === 'ENOENT') {
+                            // The service did not create the socket
+                            err = new Error(`Cannot use socket IPC for database "${dbFile}": the IPC service did not create socket ${path}. Make sure the file system of the database directory supports Unix sockets. (${err.message})`);
                         }
                         this.logger.error(`[IPC ${ipcSettings.ipcName}] peer ${this.id} cannot connect to service: ${err.message}`);
                         throw err;
@@ -254,7 +237,7 @@ export class IPCSocketPeer extends AceBaseIPCPeer {
                     queue.unshift(helloMsg);
                     this.resendPendingRequests(request => queue.some(m => m.type === request.type && (m as typeof request).id === request.id));
                     startService();
-                    connectSocket(paths).catch(err => {
+                    connectSocket(path).catch(err => {
                         this.logger.error(`[IPC ${ipcSettings.ipcName}] peer ${this.id} failed to reconnect to the service: ${err.message}`);
                         this.failConnection(err);
                     });
@@ -295,7 +278,7 @@ export class IPCSocketPeer extends AceBaseIPCPeer {
                 }
                 connected = true;
             };
-            connectSocket(socketPaths).catch(err => {
+            connectSocket(socketPath).catch(err => {
                 this.logger.error(`[IPC ${ipcSettings.ipcName}] peer ${this.id} failed to connect to the service: ${err.message}`);
                 this.failConnection(err);
             });

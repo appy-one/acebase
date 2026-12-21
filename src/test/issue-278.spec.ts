@@ -1,5 +1,6 @@
 import { AceBase } from '..';
 import { rmdir } from 'fs/promises';
+import { TEMP_DB_PATH } from './tempdb';
 
 describe('issue #278', () => {
     // Bug: createStreamFromBinaryTree in node-reader constructs child paths as
@@ -13,7 +14,7 @@ describe('issue #278', () => {
 
     it('reads and writes to top-level collections after root exceeds 100 children (B+tree)', async () => {
         const dbname = 'test-issue-278-' + Date.now();
-        const dbpath = __dirname;
+        const dbpath = TEMP_DB_PATH;
 
         // Phase 1: populate — create 110 top-level collections to force B+tree on root
         let db = new AceBase(dbname, { storage: { path: dbpath, ipc: 'socket' }, logLevel: 'warn' });

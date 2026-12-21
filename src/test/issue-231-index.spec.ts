@@ -1,5 +1,6 @@
 import { AceBase, ID } from '..';
 import { rm } from 'fs/promises';
+import { TEMP_DB_PATH } from './tempdb';
 
 // This test takes about a minute, only run it if LONG_RUNNING_TESTS=true
 const LONG_RUNNING_TEST_ENABLED = process.env.LONG_RUNNING_TESTS === 'true';
@@ -19,7 +20,7 @@ describe('issue #231 (index)', () => {
         // Don't use ipc 'socket' (createTempDB does): it currently causes some index removals to go missing,
         // which is a different issue
         const dbname = 'test-issue-231-index-' + ID.generate();
-        const db = new AceBase(dbname, { storage: { path: __dirname }, logLevel: 'warn' });
+        const db = new AceBase(dbname, { storage: { path: TEMP_DB_PATH }, logLevel: 'warn' });
         await db.ready();
         try {
             await db.indexes.create('things', 'name');
@@ -45,7 +46,7 @@ describe('issue #231 (index)', () => {
         }
         finally {
             await db.close();
-            await rm(`${__dirname}/${dbname}.acebase`, { recursive: true, force: true, maxRetries: 10 });
+            await rm(`${TEMP_DB_PATH}/${dbname}.acebase`, { recursive: true, force: true, maxRetries: 10 });
         }
     }, 600_000);
 });
