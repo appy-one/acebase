@@ -1,6 +1,6 @@
 import { spawn, ChildProcess } from 'child_process';
 import { existsSync, readFileSync, writeFileSync } from 'fs';
-import { mkdir, rm } from 'fs/promises';
+import { chmod, mkdir, rm } from 'fs/promises';
 import { join } from 'path';
 import { AceBase, ID } from '..';
 import { acquireIPCLock, getIPCLockHolder, getIPCLockPath, releaseIPCLock } from '../ipc/service/shared';
@@ -112,5 +112,26 @@ describe('Socket IPC service', () => {
         await expectAsync(db.ref('test').set({ text: 'not allowed' })).toBeRejectedWithError(/is in use by IPC service process/);
         expect(readFileSync(lockPath, 'utf8')).toBe(other.pid.toString());
         await db.close();
+    }, 30000);
+
+    it('does not start without write access to the database directory', async () => {
+        if (process.platform === 'win32' || process.getuid() === 0) {
+            pending('Requires a non-root user on a Unix system');
+        }
+        const dir = join(__dirname, `${dbname}.acebase`);
+        const db0 = new AceBase(dbname, { storage: { path: __dirname, ipc: undefined }, logLevel: 'error' });
+        await db0.ready();
+        await db0.close();
+        await chmod(dir, 0o555);
+        try {
+            const db = new AceBase(dbname, { storage: { path: __dirname, ipc: 'socket' }, logLevel: 'error' });
+            await db.ready();
+            await expectAsync(db.ref('test').set({ text: 'not allowed' })).toBeRejectedWithError(/no write access to the database directory/);
+            expect(existsSync(lockPath)).toBeFalse();
+            await db.close();
+        }
+        finally {
+            await chmod(dir, 0o755);
+        }
     }, 30000);
 });

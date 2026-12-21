@@ -1,10 +1,10 @@
 import { Socket, connect, Server } from 'net';
-import { resolve as resolvePath, join as joinPaths } from 'path';
+import { resolve as resolvePath, join as joinPaths, dirname } from 'path';
 import { spawn } from 'child_process';
 import { AceBaseIPCPeer, IHelloMessage, IMessage } from './ipc';
 import { Storage } from '../storage/index';
 import { DebugLogger, ID, Transport } from 'acebase-core';
-import { getSocketPaths, isTrustedSocketPath, getIPCLockPath, getIPCLockHolder, MSG_DELIMITER } from './service/shared';
+import { getSocketPaths, isTrustedSocketPath, getIPCLockPath, getIPCLockHolder, isWritableDir, MSG_DELIMITER } from './service/shared';
 import { startServer } from './service/index';
 export { Server as NetIPCServer } from 'net';
 
@@ -218,7 +218,11 @@ export class IPCSocketPeer extends AceBaseIPCPeer {
                             return tryConnect(tries + 1);
                         }
                         const lockHolder = getIPCLockHolder(getIPCLockPath(dbFile));
-                        if (lockHolder !== null) {
+                        if (!isWritableDir(dirname(dbFile))) {
+                            // The service cannot be started by this process: it must be able to write to the database directory
+                            err = new Error(`Cannot use socket IPC for database "${dbFile}": this process has no write access to the database directory. (${err.message})`);
+                        }
+                        else if (lockHolder !== null) {
                             // Another IPC service is the master of this database, but we cannot reach it
                             err = new Error(`Database "${dbFile}" is in use by IPC service process ${lockHolder}, which is not listening on socket ${paths.join(' or ')}. `
                                 + `Processes of different users can only share a database if they can use the socket in the database directory: it must be writable for all of them, `

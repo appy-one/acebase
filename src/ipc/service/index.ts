@@ -2,7 +2,7 @@ import { createServer, connect, Socket } from 'net';
 import { unlink, mkdirSync, statSync } from 'fs';
 import { dirname } from 'path';
 import { DebugLogger, LoggerPlugin } from 'acebase-core';
-import { getSocketPaths, getPrivateSocketDir, ensurePrivateDir, isTrustedSocketPath, getIPCLockPath, acquireIPCLock, releaseIPCLock, getIPCLockHolder } from './shared';
+import { getSocketPaths, getPrivateSocketDir, ensurePrivateDir, isTrustedSocketPath, getIPCLockPath, acquireIPCLock, releaseIPCLock, getIPCLockHolder, isWritableDir } from './shared';
 import { AceBase, type AceBaseLocalSettings } from '../../index';
 
 const ERROR = Object.freeze({
@@ -10,13 +10,20 @@ const ERROR = Object.freeze({
     UNKNOWN: { code: 'unknown', exitCode: 3 },
     NO_DB: { code: 'no_db', exitCode: 4 },
     LOCKED: { code: 'locked', exitCode: 5 },
+    NO_ACCESS: { code: 'no_access', exitCode: 6 },
 });
 
 /**
- * Errors when binding a socket in the database directory that indicate its file system does not support Unix sockets,
- * or we are not allowed to create one there. The service will fall back to the next socket path in that case.
+ * Errors when binding a socket in the database directory that indicate its file system does not support Unix sockets.
+ * The service will fall back to the next socket path in that case. Some file systems use EPERM for that, it is only
+ * treated as such if the directory is writable: otherwise it means we are not allowed to create files there.
  */
-const UNSUPPORTED_SOCKET_ERRORS = ['EPERM', 'EACCES', 'ENOTSUP', 'EOPNOTSUPP', 'EINVAL', 'EROFS'];
+const UNSUPPORTED_SOCKET_ERRORS = ['EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'EINVAL'];
+
+/**
+ * Errors when binding a socket that can mean we have no write access to its directory (or file system)
+ */
+const ACCESS_ERRORS = ['EPERM', 'EACCES', 'EROFS'];
 
 /**
  * Tests whether a service is listening on given socket path
@@ -79,14 +86,9 @@ export async function startServer(
             lockAcquired = acquireIPCLock(lockPath);
         }
         catch (err) {
-            if (err.code !== 'EROFS') {
-                logger.error(`Failed to acquire IPC lock ${lockPath}: ${err.message}`);
-                server.close(() => options.exit(ERROR.UNKNOWN.exitCode));
-                return false;
-            }
-            // Read-only file system: the database cannot be written to, so multiple masters cannot corrupt it
-            logger.warn(`Cannot create IPC lock ${lockPath} on read-only file system`);
-            return true;
+            logger.error(`Failed to acquire IPC lock ${lockPath}: ${err.message}`);
+            server.close(() => options.exit(ERROR.UNKNOWN.exitCode));
+            return false;
         }
         if (!lockAcquired) {
             logger.error(`database is in use by IPC service process ${getIPCLockHolder(lockPath) ?? '(unknown)'}, which is not listening on socket ${socketPath}. Processes of different users must be able to use the socket in the database directory to share a database`);
@@ -112,6 +114,12 @@ export async function startServer(
 
     server.on('error', (err: Error & { code: string }) => {
         const nextIndex = socketPaths.indexOf(socketPath) + 1;
+        if (ACCESS_ERRORS.includes(err.code) && !isWritableDir(dirname(socketPath))) {
+            // Without write access to the database directory, this process cannot be the master of the database: it
+            // must be able to write the database file and create index files. Don't fall back to another socket path
+            logger.error(`cannot create socket ${socketPath} (${err.code}): no write access to the database directory`);
+            return options.exit(ERROR.NO_ACCESS.exitCode);
+        }
         if (UNSUPPORTED_SOCKET_ERRORS.includes(err.code) && nextIndex < socketPaths.length) {
             logger.warn(`cannot create socket ${socketPath} (${err.code}), using ${socketPaths[nextIndex]} instead. Processes of other users cannot connect to this IPC service`);
             return listen(nextIndex);

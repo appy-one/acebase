@@ -1,5 +1,5 @@
 import { createHash } from 'crypto';
-import { linkSync, lstatSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'fs';
+import { accessSync, constants as fsConstants, linkSync, lstatSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { dirname, join } from 'path';
 
@@ -97,6 +97,19 @@ export function ensurePrivateDir(dir: string) {
     }
     if (!isPrivateDir(dir)) {
         throw new Error(`Failed to create IPC socket directory "${dir}"`);
+    }
+}
+
+/**
+ * Checks whether the current process can create files in a directory
+ */
+export function isWritableDir(dir: string) {
+    try {
+        accessSync(dir, fsConstants.W_OK);
+        return true;
+    }
+    catch {
+        return false;
     }
 }
 
