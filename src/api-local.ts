@@ -255,7 +255,7 @@ export class LocalApi extends Api {
                             type: childInfo.valueTypeName,
                             value: childInfo.value,
                             // address is now only added when storage is acebase. Not when eg sqlite, mssql
-                            ...(typeof childInfo.address === 'object' && 'pageNr' in childInfo.address && {
+                            ...(typeof (childInfo.address as BinaryNodeAddress)?.pageNr === 'number' && {
                                 address: {
                                     pageNr: (childInfo.address as BinaryNodeAddress).pageNr,
                                     recordNr: (childInfo.address as BinaryNodeAddress).recordNr,
@@ -299,7 +299,7 @@ export class LocalApi extends Api {
                 info.exists = nodeInfo.exists;
                 info.type = nodeInfo.exists ? nodeInfo.valueTypeName : undefined;
                 info.value = nodeInfo.value;
-                info.address = typeof nodeInfo.address === 'object' && 'pageNr' in nodeInfo.address
+                info.address = typeof (nodeInfo.address as BinaryNodeAddress)?.pageNr === 'number'
                     ? {
                         pageNr: (nodeInfo.address as BinaryNodeAddress).pageNr,
                         recordNr: (nodeInfo.address as BinaryNodeAddress).recordNr,
