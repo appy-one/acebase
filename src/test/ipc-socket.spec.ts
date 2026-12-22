@@ -38,11 +38,18 @@ describe('Socket IPC service', () => {
         expect(await waitFor(() => !existsSync(join(dir, 'data.sock')), 10000)).toBeTrue();
     }, 20000);
 
-    it('refuses a database path that is too long for a socket', () => {
-        const path = join(TEMP_DB_PATH, 'x'.repeat(100));
-        expect(() => new AceBase(dbname, { storage: { path, ipc: 'socket' }, logLevel: 'error' }))
-            .toThrowError(/is \d+ bytes long, the maximum for a Unix socket is \d+ bytes/);
-        expect(existsSync(path)).toBeFalse();
+    it('refuses a database path that is too long for a socket', async () => {
+        // Existing directory, so the socket path length is what gets checked
+        const path = join(TEMP_DB_PATH, `${dbname}-${'x'.repeat(100)}`);
+        await mkdir(path);
+        try {
+            expect(() => new AceBase(dbname, { storage: { path, ipc: 'socket' }, logLevel: 'error' }))
+                .toThrowError(/is \d+ bytes long, the maximum for a Unix socket is \d+ bytes/);
+            expect(existsSync(join(path, `${dbname}.acebase`))).toBeFalse();
+        }
+        finally {
+            await rm(path, { recursive: true, force: true });
+        }
     });
 
     it('refuses a database directory without write access', async () => {
