@@ -615,7 +615,9 @@ export class MSSQLStorage extends Storage {
         if (currentIsObjectOrArray) {
             currentObject = this._deserializeJSON(currentRow.type, currentRow.json_value);
             children.current = Object.keys(currentObject);
-            if (newIsObjectOrArray) {
+            if (newIsObjectOrArray && options.merge) {
+                // Keep the current inline values only when merging. When overwriting, inline keys
+                // that are not in the new value must be removed
                 mainNode.value = currentObject;
             }
         }
@@ -717,7 +719,7 @@ export class MSSQLStorage extends Storage {
 
                 // Delete all child nodes that were stored in their own record, but are being removed
                 // Also delete nodes that are being moved from a dedicated record to inline
-                const movingNodes = keys.filter(key => key in mainNode.value); // moving from dedicated to inline value
+                const movingNodes = newIsObjectOrArray ? keys.filter(key => key in mainNode.value) : []; // moving from dedicated to inline value
                 const deleteDedicatedKeys = changes.delete.concat(movingNodes);
                 // const deletePromises = deleteDedicatedKeys.map(key => {
                 deleteDedicatedKeys.forEach(key => {
