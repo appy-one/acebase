@@ -5,8 +5,7 @@ describe('readonly databases', () => {
 
     it('cannot be created', async () => {
         try {
-            // Don't use socket IPC: the IPC service process would create the database
-            const { removeDB } = await createTempDB({ config(options) { options.storage.readOnly = true; options.storage.ipc = undefined; } });
+            const { removeDB } = await createTempDB({ config(options) { options.storage.readOnly = true; } });
             await removeDB();
             fail('readOnly database cannot be created');
         }
