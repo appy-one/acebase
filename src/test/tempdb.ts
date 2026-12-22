@@ -1,12 +1,19 @@
 import { AceBase, ID, AceBaseLocalSettings } from '..';
 import { readdir, rm, rmdir } from 'fs/promises';
+import { tmpdir } from 'os';
 // import { resolve as resolvePath } from 'path';
 // import customLogger from './custom-logger';
+
+/**
+ * Directory for test databases. Not the test directory itself: the socket path in a database directory must fit in
+ * 103 bytes on macOS (eg `/path/to/test-[id].acebase/transaction.sock`), which a deep checkout directory would exceed
+ */
+export const TEMP_DB_PATH = process.platform === 'win32' ? tmpdir() : '/tmp';
 
 export async function createTempDB(enable: { transactionLogging?: boolean; logLevel?: 'verbose'|'log'|'warn'|'error'; config?: (options: any) => void } = {}) {
     // Create temp db
     const dbname = 'test-' + ID.generate();
-    const options: Partial<AceBaseLocalSettings> = { storage: { path: __dirname }, logLevel: enable.logLevel || 'log' };
+    const options: Partial<AceBaseLocalSettings> = { storage: { path: TEMP_DB_PATH }, logLevel: enable.logLevel || 'log' };
     if (enable.transactionLogging === true) {
         options.transactions = { log: true };
     }
@@ -32,7 +39,7 @@ export async function createTempDB(enable: { transactionLogging?: boolean; logLe
         await db.close();
 
         // Remove database
-        const dbdir = `${__dirname}/${dbname}.acebase`;
+        const dbdir = `${TEMP_DB_PATH}/${dbname}.acebase`;
 
         if (nodeVersion.major < 12) {
             // console.error(`Node ${process.version} cannot remove temp database directory ${dbdir}. Remove it manually!`);

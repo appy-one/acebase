@@ -495,6 +495,7 @@ export abstract class AceBaseIPCPeer extends SimpleEventEmitter {
 
     private _requests:Map<string, { resolve: (result: any) => void, reject: (err: Error) => void, request: IRequestMessage }> = new Map();
     private async request(req: IRequestMessage): Promise<any> {
+        if (this._connectionError) { throw this._connectionError; }
         // Send request, return result promise
         let resolve, reject;
         const promise = new Promise((rs, rj) => {
@@ -531,6 +532,20 @@ export abstract class AceBaseIPCPeer extends SimpleEventEmitter {
             else if (!isQueued(request)) {
                 this.sendMessage(request);
             }
+        }
+    }
+
+    private _connectionError: Error = null;
+
+    /**
+     * To be called by worker implementations if they cannot connect to the IPC master. Rejects all pending requests
+     * with given error, and makes new requests fail with it too
+     * @param err the connection error
+     */
+    protected failConnection(err: Error) {
+        this._connectionError = err;
+        for (const { reject } of [...this._requests.values()]) {
+            reject(err);
         }
     }
 

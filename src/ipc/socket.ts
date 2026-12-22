@@ -1,10 +1,10 @@
 import { Socket, connect, Server } from 'net';
-import { resolve as resolvePath, join as joinPaths } from 'path';
+import { resolve as resolvePath, join as joinPaths, dirname } from 'path';
 import { spawn } from 'child_process';
 import { AceBaseIPCPeer, IHelloMessage, IMessage } from './ipc';
 import { Storage } from '../storage/index';
 import { DebugLogger, ID, Transport } from 'acebase-core';
-import { getSocketPath, MSG_DELIMITER } from './service/shared';
+import { getSocketPath, getSocketPathError, isWritableDir, MSG_DELIMITER } from './service/shared';
 import { startServer } from './service/index';
 export { Server as NetIPCServer } from 'net';
 
@@ -30,7 +30,7 @@ export class IPCSocketPeer extends AceBaseIPCPeer {
 
     public server?: Server;
 
-    constructor(storage: Storage, ipcSettings: { ipcName: string; server: Server | null; maxIdleTime?: number; loggerPluginPath?: string }) {
+    constructor(storage: Storage, ipcSettings: { ipcName: string; server: Server | null; maxIdleTime?: number; loggerPluginPath?: string; socketPath?: string }) {
 
         const isMaster = storage.settings.ipc instanceof Server;
         const peerId = isMaster ? masterPeerId : ID.generate();
@@ -41,7 +41,17 @@ export class IPCSocketPeer extends AceBaseIPCPeer {
         this.ipcType = 'node.socket';
 
         const dbFile = resolvePath(storage.path, `${storage.settings.type}.db`);
-        const socketPath = getSocketPath(dbFile);
+        const socketPath = getSocketPath(dbFile, ipcSettings.socketPath);
+        const socketPathError = !isMaster && getSocketPathError(socketPath, !!ipcSettings.socketPath);
+        if (socketPathError) {
+            throw new Error(socketPathError);
+        }
+        if (!isMaster && process.platform !== 'win32' && !isWritableDir(dirname(dbFile))) {
+            // This process can't start the IPC service (the master must be able to write the database file and create index files),
+            // and can't connect to a service started by others either: the socket is only accessible for users with write access
+            // to the database directory. (Not checked on Windows, where fs.access ignores ACLs)
+            throw new Error(`Cannot use socket IPC for database "${dbFile}": this process has no write access to the database directory`);
+        }
 
         /** Adds an event handler that is automatically removed upon IPC exit */
         const bindEventHandler = (target: EventEmitterLike, event: string, handler: (...args: any[]) => any) => {
@@ -64,6 +74,7 @@ export class IPCSocketPeer extends AceBaseIPCPeer {
                     maxIdleTime: 0,
                     logLevel: this.logger instanceof DebugLogger ? this.logger.level : 'warn',
                     ...(ipcSettings.loggerPluginPath && { loggerPluginPath: ipcSettings.loggerPluginPath }),
+                    ...(ipcSettings.socketPath && { socketPath: ipcSettings.socketPath }),
                     exit: (code) => {
                         this.logger.info(`[IPC ${ipcSettings.ipcName}] service exited with code ${code}`);
                     },
@@ -75,6 +86,7 @@ export class IPCSocketPeer extends AceBaseIPCPeer {
                     dbFile,
                     ...(this.logger instanceof DebugLogger ? ['--loglevel', this.logger.level] : []),
                     ...(ipcSettings.loggerPluginPath ? ['--logger', ipcSettings.loggerPluginPath] : []),
+                    ...(ipcSettings.socketPath ? ['--socketpath', ipcSettings.socketPath] : []),
                     '--maxidletime', ipcSettings.maxIdleTime?.toString() ?? '0', // Use maxIdleTime 0 to allow tests to remove database files when done
                 ];
                 const service = spawn(process.execPath, args, { detached: true, stdio: 'ignore' });
@@ -197,6 +209,10 @@ export class IPCSocketPeer extends AceBaseIPCPeer {
                             await new Promise(resolve => setTimeout(resolve, 100));
                             return tryConnect(tries + 1);
                         }
+                        if (process.platform !== 'win32' && err.code === 'ENOENT') {
+                            // The service did not create the socket
+                            err = new Error(`Cannot use socket IPC for database "${dbFile}": the IPC service did not create socket ${path}. Make sure the file system of the database directory supports Unix sockets. (${err.message})`);
+                        }
                         this.logger.error(`[IPC ${ipcSettings.ipcName}] peer ${this.id} cannot connect to service: ${err.message}`);
                         throw err;
                     }
@@ -225,6 +241,7 @@ export class IPCSocketPeer extends AceBaseIPCPeer {
                     startService();
                     connectSocket(path).catch(err => {
                         this.logger.error(`[IPC ${ipcSettings.ipcName}] peer ${this.id} failed to reconnect to the service: ${err.message}`);
+                        this.failConnection(err);
                     });
                 });
 
@@ -265,6 +282,7 @@ export class IPCSocketPeer extends AceBaseIPCPeer {
             };
             connectSocket(socketPath).catch(err => {
                 this.logger.error(`[IPC ${ipcSettings.ipcName}] peer ${this.id} failed to connect to the service: ${err.message}`);
+                this.failConnection(err);
             });
         }
 

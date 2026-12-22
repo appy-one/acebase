@@ -1,6 +1,7 @@
 import { AceBase, ID } from '..';
 import type { AceBaseStorage } from '../storage/binary';
 import { rm } from 'fs/promises';
+import { TEMP_DB_PATH } from './tempdb';
 
 // This test takes over a minute, only run it if LONG_RUNNING_TESTS=true
 const LONG_RUNNING_TEST_ENABLED = process.env.LONG_RUNNING_TESTS === 'true';
@@ -18,7 +19,7 @@ describe('issue #231', () => {
     (LONG_RUNNING_TEST_ENABLED ? it : xit)('releases all records when removing a collection with a huge number of children', async () => {
         const dbname = 'test-issue-231-' + ID.generate();
         // Don't use ipc 'socket' (createTempDB does): the FST must be managed by this process so we can inspect it
-        const db = new AceBase(dbname, { storage: { path: __dirname }, logLevel: 'warn' });
+        const db = new AceBase(dbname, { storage: { path: TEMP_DB_PATH }, logLevel: 'warn' });
         await db.ready();
         const storage = db.api.storage as AceBaseStorage;
         const freeRecords = () => storage.FST.ranges.reduce((total, range) => total + (range.end - range.start), 0);
@@ -47,7 +48,7 @@ describe('issue #231', () => {
         }
         finally {
             await db.close();
-            await rm(`${__dirname}/${dbname}.acebase`, { recursive: true, force: true, maxRetries: 10 });
+            await rm(`${TEMP_DB_PATH}/${dbname}.acebase`, { recursive: true, force: true, maxRetries: 10 });
         }
     }, 600_000);
 });
