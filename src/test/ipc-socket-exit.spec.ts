@@ -3,6 +3,7 @@ import { rm } from 'fs/promises';
 import { join } from 'path';
 import { pathToFileURL } from 'url';
 import { ID } from '..';
+import { TEMP_DB_PATH } from './tempdb';
 
 describe('Socket IPC', () => {
 
@@ -11,7 +12,7 @@ describe('Socket IPC', () => {
         const dbname = 'test-' + ID.generate();
         const script = `
             import { AceBase } from ${JSON.stringify(pathToFileURL(join(__dirname, '..', 'index.js')).href)};
-            const db = new AceBase(${JSON.stringify(dbname)}, { storage: { path: ${JSON.stringify(__dirname)}, ipc: 'socket' }, logLevel: 'error' });
+            const db = new AceBase(${JSON.stringify(dbname)}, { storage: { path: ${JSON.stringify(TEMP_DB_PATH)}, ipc: 'socket' }, logLevel: 'error' });
             await db.ready();
             await db.ref('test').set({ text: 'written' });
             const snap = await db.ref('test').get();
@@ -27,7 +28,7 @@ describe('Socket IPC', () => {
             expect(output).toContain('closed');
         }
         finally {
-            await rm(join(__dirname, `${dbname}.acebase`), { recursive: true, force: true });
+            await rm(join(TEMP_DB_PATH, `${dbname}.acebase`), { recursive: true, force: true });
         }
     }, 40000);
 });
