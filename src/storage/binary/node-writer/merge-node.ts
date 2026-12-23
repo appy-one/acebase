@@ -134,13 +134,13 @@ export async function _mergeNode(storage: AceBaseStorage, nodeInfo: BinaryNodeIn
     if (isArray) {
         // Check if resulting array is dense: every item must have a value, no gaps allowed
         const getSequenceInfo = (changes: NodeChange[]) => {
-            const indice = changes.map(ch => ch.keyOrIndex as number).sort(); // sorted from low index to high index
-            const gaps = indice.map((_, i, arr) => i === 0 ? 0 : arr[i-1] - arr[i]);
+            const indice = changes.map(ch => ch.keyOrIndex as number).sort((a, b) => a - b); // sorted from low index to high index
+            const gaps = indice.map((_, i, arr) => i === 0 ? 0 : arr[i] - arr[i-1]);
             return { indice, hasGaps: gaps.some(g => g > 1) };
         };
         const deleteSeqInfo = getSequenceInfo(changes.deletes);
         const insertSeqInfo = getSequenceInfo(changes.inserts);
-        let isSparse = deleteSeqInfo.hasGaps || deleteSeqInfo.hasGaps;
+        let isSparse = deleteSeqInfo.hasGaps || insertSeqInfo.hasGaps;
         if (!isSparse && changes.deletes.length > 0) {
             // Only allow deletes at the end of an array, check if is there's an entry with a higher index
             const highestIndex = deleteSeqInfo.indice.slice(-1)[0];
