@@ -1913,18 +1913,36 @@ If you want AceBase to use localStorage instead, use `AceBase.WithLocalStorage`:
 const db = AceBase.WithLocalStorage('mydb', { temp: false }); // temp:true to use sessionStorage instead
 ```
 
+### Binary storage and indexes in the browser
+
+AceBase's own binary storage engine, and indexes, can also run in the browser. They store their files in IndexedDB. Bundlers (eg webpack) include them automatically. If you include the AceBase script in your html page, use `browser.binary.min.js` (or `browser.binary.js`): the legacy `browser.min.js` and `browser.js` builds leave them out to keep them smaller.
+```html
+<script type="text/javascript" src="https://cdn.jsdelivr.net/npm/acebase@latest/dist/browser.binary.min.js"></script>
+```
+
+Then, create a database the same way as in Node.js:
+```js
+const db = new AceBase('mydb', { storage: { path: 'dbs' } }); // "dbs" is a folder in the IndexedDB file system
+await db.ready();
+await db.indexes.create('users', 'age');
+```
+
+Indexes can then also be used on `WithIndexedDB` databases. LocalStorage databases don't use indexes in the browser, because they must work without IndexedDB.
+
+Multiple tabs (and workers) can use the same database at the same time. One of them is the master that manages locks and free space; if it is closed, another one takes over. This uses the [Web Locks API](https://caniuse.com/mdn-api_lockmanager).
+
 ### Cross-tab synchronization
 (NEW in v1.5.0)
 
 When you're using AceBase with an IndexedDB or LocalStorage backend, you might notice that if you change data in one open tab, those changes do not raise change events in other open tabs monitoring that same data. This is because `IndexedDB` or `LocalStorage` databases do not raise change events themselves, and AceBase won't be able to either if the data was not changed through AceBase itself. To overcome this issue, AceBase will have to notify local changes to other AceBase instances in different browser tabs. 
 
-AceBase is now able to communicate with other tabs using the `BroadcastChannel` implemented in most browsers\*, and is able to notify others of changes made to the underlaying database. This functionality is disabled by default, set `multipleTabs: true` in the options parameter to enable it:
+AceBase is now able to communicate with other tabs using the `BroadcastChannel` implemented in most browsers\*, and is able to notify others of changes made to the underlaying database. This functionality is enabled by default, set `multipleTabs: false` in the options parameter to disable it:
 
 ```js
-const db = AceBase.WithIndexedDB('mydb', { multipleTabs: true });
+const db = AceBase.WithIndexedDB('mydb', { multipleTabs: false });
 ```
 
-Once you've enabled this setting, the AceBase instances running in multiple tabs will exchange what events they are listening for, and notify eachother with any changes made to the monitored data.
+With this setting enabled, the AceBase instances running in multiple tabs will exchange what events they are listening for, and notify eachother with any changes made to the monitored data.
 
 \* If the browser does not support `BroadcastChannel`, a polyfill will be used. [Browser support](https://caniuse.com/broadcastchannel) is currently at 93% (December 2022)
 

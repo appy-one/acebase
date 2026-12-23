@@ -20,18 +20,12 @@
     "./dist/esm/index.js": "./dist/esm/browser.js",
     "./dist/cjs/ipc/index.js": "./dist/cjs/ipc/browser.js",
     "./dist/esm/ipc/index.js": "./dist/esm/ipc/browser.js",
-    "./dist/cjs/promise-fs/index.js": "./dist/cjs/promise-fs/browser.js",
-    "./dist/esm/promise-fs/index.js": "./dist/esm/promise-fs/browser.js",
-    "./dist/cjs/storage/binary/index.js": "./dist/cjs/storage/binary/browser.js",
-    "./dist/esm/storage/binary/index.js": "./dist/esm/storage/binary/browser.js",
     "./dist/cjs/storage/mssql/index.js": "./dist/cjs/storage/mssql/browser.js",
     "./dist/esm/storage/mssql/index.js": "./dist/esm/storage/mssql/browser.js",
     "./dist/cjs/storage/sqlite/index.js": "./dist/cjs/storage/sqlite/browser.js",
     "./dist/esm/storage/sqlite/index.js": "./dist/esm/storage/sqlite/browser.js",
-    "./dist/cjs/data-index/index.js": "./dist/cjs/data-index/browser.js",
-    "./dist/esm/data-index/index.js": "./dist/esm/data-index/browser.js",
-    "./dist/cjs/btree/index.js": "./dist/cjs/btree/browser.js",
-    "./dist/esm/btree/index.js": "./dist/esm/btree/browser.js"
+    "./dist/cjs/promise-fs/index.js": "./dist/cjs/promise-fs/indexeddb.js",
+    "./dist/esm/promise-fs/index.js": "./dist/esm/promise-fs/indexeddb.js"
   },
   "types": "./dist/types/index.d.ts",
   "private": false,
@@ -44,9 +38,12 @@
     "build:esm": "tsc -p tsconfig.json && npx tsc-esm-fix ---target='dist/esm'",
     "build:cjs": "tsc -p tsconfig-cjs.json",
     "build:packages": "bash ./create-package-files",
-    "browserify": "browserify ./dist/cjs/browser.js -o ./dist/browser.js --standalone acebase --ignore buffer --ignore rxjs && terser ./dist/browser.js -o ./dist/browser.min.js",
+    "browserify": "npm run browserify:binary && npm run browserify:legacy",
+    "browserify:binary": "browserify ./dist/cjs/browser.js -o ./dist/browser.binary.js --standalone acebase --insert-global-vars global,process --ignore buffer --ignore rxjs && terser ./dist/browser.binary.js -o ./dist/browser.binary.min.js",
+    "browserify:legacy": "node ./create-browser-legacy-bundle.js && terser ./dist/browser.js -o ./dist/browser.min.js",
     "test": "jasmine",
-    "test:esm": "node spec/esm-test"
+    "test:esm": "node spec/esm-test",
+    "test:browser": "node spec/browser-test"
   },
   "keywords": [
     "binary",

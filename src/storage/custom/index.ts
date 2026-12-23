@@ -206,6 +206,13 @@ export class CustomStorageSettings extends StorageSettings {
     ready: () => Promise<any>;
 
     /**
+     * Whether indexes can be used. AceBase stores indexes in files (in the browser: in IndexedDB),
+     * set to false if your storage must not depend on those.
+     * @default true
+     */
+    indexes = true;
+
+    /**
      * Function that starts a transaction for read/write operations on a specific path and/or child paths
      */
     getTransaction: (target: { path: string, write: boolean }) => Promise<CustomStorageTransaction>;
@@ -224,6 +231,7 @@ export class CustomStorageSettings extends StorageSettings {
         this.name = settings.name;
         // this.info = `${this.name || 'CustomStorage'} realtime database`;
         this.locking = settings.locking !== false;
+        this.indexes = settings.indexes !== false;
         if (this.locking) {
             this.lockTimeout = typeof settings.lockTimeout === 'number' ? settings.lockTimeout : 120;
         }
@@ -300,6 +308,9 @@ export class CustomStorage extends Storage {
         super(dbname, settings, env);
 
         this._customImplementation = settings;
+        if (settings.indexes === false) {
+            Object.defineProperty(this.indexes, 'supported', { get: () => false });
+        }
         this._init();
     }
 

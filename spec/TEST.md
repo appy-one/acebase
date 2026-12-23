@@ -22,6 +22,16 @@ Because Jasmine uses CommonJS, we have to jump through some hoops to test the ES
 * or: `node ./spec/esm-test ./dist/esm/some.spec.js`
 * or" `node ./spec/esm-test ./dist/esm/some.spec.js --filter="[spec filter]"`
 
+## Browser
+
+The browser tests run AceBase in headless Chrome: the browser build that includes the binary storage engine, indexes and the IndexedDB based file system (`dist/browser.binary.js`, file system in `src/promise-fs/indexeddb.ts`), and the legacy build without those (`dist/browser.js`, see the `legacy-build` page). Run `npm run build` first.
+* `npm run test:browser`
+* or, to run specific test pages: `node ./spec/browser-test pfs database`
+
+Test pages are in `spec/browser-test/pages`, each page runs in a fresh Chrome profile so IndexedDB starts empty. Chrome is found automatically on macOS, Linux and Windows; set the `CHROME_PATH` environment variable to use a different Chrome or Chromium executable.
+
+To watch a page run in a visible browser window, add `--headed`: `node ./spec/browser-test --headed pfs`
+
 ## Contribute by creating tests
 
 More tests are always better. Seen code that needs testing? Please write your test and submit a PR!

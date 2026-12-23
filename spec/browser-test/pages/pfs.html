@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>Browser pfs (IndexedDB file system)</title>
+    <script src="/helper.js"></script>
+    <script src="/pfs.js"></script>
+</head>
+<body>
+<script>
+// Fuzz test of the IndexedDB backed pfs implementation: random concurrent (overlapping) writes,
+// reads and truncates, verified against an in-memory reference copy of the file.
+runTest(async ({ ok, info }) => {
+    const { pfs } = pfsmod;
+
+    // Deterministic pseudo random numbers, so failures are reproducible
+    let seed = 1;
+    const rnd = (n) => { seed = (seed * 16807) % 2147483647; return seed % n; };
+
+    const SIZE = 100000;
+    const ROUNDS = 60;
+    const TRUNCATE_EVERY = 3; // rounds
+    const ref = new Uint8Array(SIZE);
+    let refLen = 0;
+    const filePath = 'test/fuzz.bin';
+
+    const fd = await pfs.open(filePath, pfs.flags.readAndWriteAndCreateOrOverwrite);
+
+    // Reads random ranges and compares them with the reference.
+    // Returns a description of the first difference, or null if all reads match
+    const findReadMismatch = async () => {
+        for (let k = 0; k < 30; k++) {
+            const pos = rnd(refLen || 1);
+            const len = 1 + rnd(Math.min(20000, refLen - pos || 1));
+            // Read into a view with a non-zero byteOffset
+            const buffer = new Uint8Array(len + 20).subarray(5, 5 + len);
+            const { bytesRead } = await pfs.read(fd, buffer, 0, len, pos);
+            const expected = Math.max(0, Math.min(len, refLen - pos));
+            if (bytesRead !== expected) {
+                return `read ${bytesRead} bytes at ${pos}, expected ${expected}`;
+            }
+            const i = buffer.subarray(0, bytesRead).findIndex((byte, i) => byte !== ref[pos + i]);
+            if (i >= 0) {
+                return `data mismatch at index ${pos + i}`;
+            }
+        }
+        return null;
+    };
+
+    // Runs all rounds of writes, reads and truncates.
+    // Returns a description of the first failure, or null if all rounds passed
+    const fuzz = async () => {
+        for (let round = 0; round < ROUNDS; round++) {
+            // Concurrent writes, possibly overlapping: must be applied in the order they were issued
+            const writes = [];
+            const count = 1 + rnd(8);
+            for (let w = 0; w < count; w++) {
+                const pos = rnd(Math.min(SIZE - 1, refLen + 9000));
+                const len = 1 + rnd(Math.min(20000, SIZE - pos));
+                // Write from a view with a non-zero byteOffset, and a buffer offset
+                const source = new Uint8Array(len + 50).subarray(7, 7 + len + 10);
+                for (let i = 0; i < source.length; i++) { source[i] = rnd(256); }
+                const offset = rnd(10);
+                ref.set(source.subarray(offset, offset + len), pos);
+                refLen = Math.max(refLen, pos + len);
+                writes.push(pfs.write(fd, source, offset, len, pos));
+            }
+            await Promise.all(writes);
+            const mismatch = await findReadMismatch();
+            if (mismatch) {
+                return `round ${round}: ${mismatch}`;
+            }
+
+            if (round % TRUNCATE_EVERY === TRUNCATE_EVERY - 1) {
+                // Grow or shrink the file
+                const newLen = rnd(SIZE);
+                await pfs.ftruncate(fd, newLen);
+                if (newLen < refLen) { ref.fill(0, newLen); }
+                refLen = newLen;
+                const stat = await pfs.stat(filePath);
+                if (stat.size !== newLen) {
+                    return `truncate to ${newLen}: file size is ${stat.size}`;
+                }
+                const truncatedMismatch = await findReadMismatch();
+                if (truncatedMismatch) {
+                    return `after truncate to ${newLen}: ${truncatedMismatch}`;
+                }
+            }
+        }
+        return null;
+    };
+
+    const failure = await fuzz();
+    ok(failure === null, failure ?? `${ROUNDS} rounds of concurrent writes and reads, ${Math.floor(ROUNDS / TRUNCATE_EVERY)} truncates`);
+
+    const stat = await pfs.stat(filePath);
+    ok(stat.size === refLen, `file size ${stat.size} equals expected ${refLen}`);
+    await pfs.close(fd);
+
+    // Reopen and verify the entire content (data must have been committed to IndexedDB)
+    const fd2 = await pfs.open(filePath, pfs.flags.read);
+    const all = new Uint8Array(refLen);
+    const { bytesRead } = await pfs.read(fd2, all, 0, refLen, 0);
+    let mismatch = -1;
+    for (let i = 0; i < refLen; i++) { if (all[i] !== ref[i]) { mismatch = i; break; } }
+    ok(bytesRead === refLen && mismatch === -1, `full read after reopen (bytesRead ${bytesRead}, first mismatch ${mismatch})`);
+
+    // Unpositioned (appending) concurrent writes must not overwrite each other
+    await pfs.close(fd2);
+    const fd3 = await pfs.open('test/append.bin', pfs.flags.append);
+    await Promise.all([1, 2, 3, 4].map(n => pfs.write(fd3, new Uint8Array(1000).fill(n))));
+    await pfs.close(fd3);
+    const appended = await pfs.readFile('test/append.bin');
+    const counts = [1, 2, 3, 4].map(n => appended.filter(b => b === n).length);
+    ok(appended.length === 4000 && counts.every(c => c === 1000), `concurrent appends (size ${appended.length}, counts ${counts.join(',')})`);
+
+    // Directory listing, rename, remove
+    await pfs.writeFile('test/dir/a.txt', 'hello');
+    await pfs.rename('test/dir/a.txt', 'test/dir/b.txt');
+    const entries = await pfs.readdir('test', { withFileTypes: true });
+    const names = entries.map(e => `${e.name}${e.isDirectory() ? '/' : ''}`).sort().join(',');
+    ok(names === 'append.bin,dir/,fuzz.bin', `readdir test: ${names}`);
+    ok(await pfs.readFile('test/dir/b.txt', 'utf8') === 'hello', 'renamed file content');
+    ok(!(await pfs.exists('test/dir/a.txt')), 'renamed file is gone');
+    await pfs.rm('test/dir/b.txt');
+    ok(!(await pfs.exists('test/dir/b.txt')), 'removed file is gone');
+    const statError = await pfs.stat('test/dir/b.txt').catch(err => err);
+    ok(statError?.code === 'ENOENT', 'stat of removed file throws ENOENT');
+});
+</script>
+</body>
+</html>

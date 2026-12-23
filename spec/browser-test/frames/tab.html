@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>AceBase tab</title>
+    <script src="/acebase.binary.js"></script>
+</head>
+<body>
+<script>
+// A "browser tab" for multi-tab tests: the test page loads this page in iframes, each with its own AceBase instance.
+// Code runs inside this frame (see exec), so values are created in this frame's realm. Results are passed as JSON.
+let db;
+window.openDb = async (name) => {
+    db = new acebase.AceBase(name, { logLevel: 'error', storage: { path: 'dbs' } });
+    await db.ready();
+};
+window.isMaster = () => db.api.storage.ipc.isMaster;
+window.exec = async (code) => {
+    const fn = new Function('db', `return (async () => { ${code} })();`);
+    const result = await fn(db);
+    return JSON.stringify(result ?? null);
+};
+</script>
+</body>
+</html>
