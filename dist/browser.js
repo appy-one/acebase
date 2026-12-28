@@ -6078,6 +6078,7 @@ class LocalApi extends acebase_core_1.Api {
         return this.storage.indexes.delete(filePath);
     }
     async reflect(path, type, args) {
+        var _a;
         args = args || {};
         const getChildren = async (path, limit = 50, skip = 0, from = null) => {
             if (typeof limit === 'string') {
@@ -6090,6 +6091,7 @@ class LocalApi extends acebase_core_1.Api {
             let n = 0, stop = false, more = false; //stop = skip + limit,
             await this.storage.getChildren(path, Object.assign({}, (['number', 'string'].includes(typeof from) && { fromKey: from })))
                 .next(childInfo => {
+                var _a;
                 if (stop) {
                     // Stop 1 child too late on purpose to make sure there's more
                     more = true;
@@ -6099,7 +6101,7 @@ class LocalApi extends acebase_core_1.Api {
                 // const include = from !== null ? childInfo.key > from : skip === 0 || n > skip;
                 const include = skip === 0 || n > skip;
                 if (include) {
-                    children.push(Object.assign({ key: typeof childInfo.key === 'string' ? childInfo.key : childInfo.index, type: childInfo.valueTypeName, value: childInfo.value }, (typeof childInfo.address === 'object' && 'pageNr' in childInfo.address && {
+                    children.push(Object.assign({ key: typeof childInfo.key === 'string' ? childInfo.key : childInfo.index, type: childInfo.valueTypeName, value: childInfo.value }, (typeof ((_a = childInfo.address) === null || _a === void 0 ? void 0 : _a.pageNr) === 'number' && {
                         address: {
                             pageNr: childInfo.address.pageNr,
                             recordNr: childInfo.address.recordNr,
@@ -6142,7 +6144,7 @@ class LocalApi extends acebase_core_1.Api {
                 info.exists = nodeInfo.exists;
                 info.type = nodeInfo.exists ? nodeInfo.valueTypeName : undefined;
                 info.value = nodeInfo.value;
-                info.address = typeof nodeInfo.address === 'object' && 'pageNr' in nodeInfo.address
+                info.address = typeof ((_a = nodeInfo.address) === null || _a === void 0 ? void 0 : _a.pageNr) === 'number'
                     ? {
                         pageNr: nodeInfo.address.pageNr,
                         recordNr: nodeInfo.address.recordNr,
@@ -6602,6 +6604,7 @@ class AceBaseIPCPeer extends acebase_core_1.SimpleEventEmitter {
         this._exiting = false;
         this._locks = [];
         this._requests = new Map();
+        this._connectionError = null;
         this._eventsEnabled = true;
         this._nodeLocker = new node_lock_1.NodeLocker(storage.logger, storage.settings.lockTimeout);
         this.logger = storage.logger;
@@ -7018,21 +7021,42 @@ class AceBaseIPCPeer extends acebase_core_1.SimpleEventEmitter {
         }
     }
     async request(req) {
+        if (this._connectionError) {
+            throw this._connectionError;
+        }
         // Send request, return result promise
         let resolve, reject;
+        const done = () => {
+            this._requests.delete(req.id);
+            if (this._requests.size === 0) {
+                this.onPendingRequestsChange(false);
+            }
+        };
         const promise = new Promise((rs, rj) => {
             resolve = (result) => {
-                this._requests.delete(req.id);
+                done();
                 rs(result);
             };
             reject = (err) => {
-                this._requests.delete(req.id);
+                done();
                 rj(err);
             };
         });
         this._requests.set(req.id, { resolve, reject, request: req });
+        if (this._requests.size === 1) {
+            this.onPendingRequestsChange(true);
+        }
         this.sendMessage(req);
         return promise;
+    }
+    /**
+     * Called when this peer starts waiting for responses to its requests (`pending` is `true`), or has received
+     * responses to all of them (`pending` is `false`). Can be overridden by IPC implementations that must keep
+     * the process alive while waiting for responses.
+     */
+    // eslint-disable-next-line @typescript-eslint/no-unused-vars
+    onPendingRequestsChange(pending) {
+        // Nothing to do by default
     }
     /**
      * To be called by worker implementations after they reconnected to a (new) IPC master because the connection
@@ -7053,6 +7077,17 @@ class AceBaseIPCPeer extends acebase_core_1.SimpleEventEmitter {
             else if (!isQueued(request)) {
                 this.sendMessage(request);
             }
+        }
+    }
+    /**
+     * To be called by worker implementations if they cannot connect to the IPC master. Rejects all pending requests
+     * with given error, and makes new requests fail with it too
+     * @param err the connection error
+     */
+    failConnection(err) {
+        this._connectionError = err;
+        for (const { reject } of [...this._requests.values()]) {
+            reject(err);
         }
     }
     /**
@@ -10811,7 +10846,7 @@ class Storage extends acebase_core_1.SimpleEventEmitter {
             ? settings.ipc
             : null;
         if (ipcSocketSettings || settings.ipc === 'socket' || settings.ipc instanceof index_js_1.NetIPCServer) {
-            const ipcSettings = Object.assign({ ipcName, server: settings.ipc instanceof index_js_1.NetIPCServer ? settings.ipc : null }, (ipcSocketSettings && { maxIdleTime: ipcSocketSettings.maxIdleTime, loggerPluginPath: ipcSocketSettings.loggerPluginPath }));
+            const ipcSettings = Object.assign({ ipcName, server: settings.ipc instanceof index_js_1.NetIPCServer ? settings.ipc : null }, (ipcSocketSettings && { maxIdleTime: ipcSocketSettings.maxIdleTime, loggerPluginPath: ipcSocketSettings.loggerPluginPath, socketPath: ipcSocketSettings.socketPath }));
             this.ipc = new index_js_1.IPCSocketPeer(this, ipcSettings);
         }
         else if (settings.ipc) {
