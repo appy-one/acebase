@@ -117,4 +117,21 @@ describe('arrays', () => {
 
         await removeDB();
     });
+
+    for (const [name, size, updates, length] of [
+        ['adds 9 and 10', 9, { 9: 'a', 10: 'b' }, 11],
+        ['removes 9 and 10', 11, { 9: null, 10: null }, 9],
+        ['rejects removing 100 and adding 101', 101, { 100: null, 101: 'a' }, null],
+    ] as [string, number, Record<number, string | null>, number | null][]) {
+        it(name, async () => {
+            const { db, removeDB } = await createTempDB();
+            const ref = db.ref('list');
+            await ref.set(Array.from({ length: size }, (_, i) => `v${i}`));
+            const p = ref.update(updates);
+            if (length === null) { await expectAsync(p).toBeRejected(); }
+            else { await expectAsync(p).toBeResolved(); }
+            expect((await ref.get()).val().length).toBe(length ?? size);
+            await removeDB();
+        });
+    }
 });
