@@ -30,9 +30,9 @@ export class LocalStorageSettings extends StorageSettings {
 
     /**
      * Whether to enable cross-tab synchronization
-     * @default false
+     * @default true
      */
-    multipleTabs = false;
+    multipleTabs = true;
 
     /**
      * what level to use for logging to the console

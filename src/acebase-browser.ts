@@ -18,7 +18,13 @@ export class BrowserAceBase extends AceBase {
      * @param name database name
      * @param settings settings
      */
-    constructor(name: string, settings: Partial<AceBaseLocalSettings> & { multipleTabs?: boolean }) {
+    constructor(name: string, settings: Partial<AceBaseLocalSettings> & {
+        /**
+         * Whether to notify other tabs (and workers) using the same database of changes, so they raise events for them.
+         * @default true
+         */
+        multipleTabs?: boolean;
+    }) {
         if (typeof settings !== 'object' || typeof settings.storage !== 'object') {
             // Client is using old AceBaseBrowser signature, eg:
             // let db = new AceBase('name', { temp: false })
@@ -32,7 +38,7 @@ export class BrowserAceBase extends AceBase {
             throw new Error(deprecatedConstructorError);
         }
         super(name, settings);
-        this.settings.ipcEvents = settings.multipleTabs === true;
+        this.settings.ipcEvents = settings.multipleTabs !== false;
     }
 
     /**

@@ -1,11 +1,21 @@
 #!/bin/bash
 
+# "browser" maps modules for browser builds, with binary storage and indexes on an IndexedDB based file system
+# (dist/browser.binary.js and bundlers). "browser-legacy" maps them for the legacy build without those (dist/browser.js)
+
 # Create CommonJS package.json
 cat >dist/cjs/package.json <<JSON
 {
     "type": "commonjs",
     "types": "../types/index.d.ts",
     "browser": {
+        "./index.js": "./browser.js",
+        "./ipc/index.js": "./ipc/browser.js",
+        "./promise-fs/index.js": "./promise-fs/indexeddb.js",
+        "./storage/mssql/index.js": "./storage/mssql/browser.js",
+        "./storage/sqlite/index.js": "./storage/sqlite/browser.js"
+    },
+    "browser-legacy": {
         "./index.js": "./browser.js",
         "./ipc/index.js": "./ipc/browser.js",
         "./promise-fs/index.js": "./promise-fs/browser.js",
@@ -29,6 +39,13 @@ cat >dist/esm/package.json <<JSON
     "type": "module",
     "types": "../types/index.d.ts",
     "browser": {
+        "./index.js": "./browser.js",
+        "./ipc/index.js": "./ipc/browser.js",
+        "./promise-fs/index.js": "./promise-fs/indexeddb.js",
+        "./storage/mssql/index.js": "./storage/mssql/browser.js",
+        "./storage/sqlite/index.js": "./storage/sqlite/browser.js"
+    },
+    "browser-legacy": {
         "./index.js": "./browser.js",
         "./ipc/index.js": "./ipc/browser.js",
         "./promise-fs/index.js": "./promise-fs/browser.js",

@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>AceBase index updates in the browser</title>
+    <script src="/helper.js"></script>
+    <script src="/acebase.binary.js"></script>
+</head>
+<body>
+<script>
+// Many single writes, updates and removes on indexed data: existing index trees are updated in place,
+// grow and get rebuilt, all through the IndexedDB backed fs
+runTest(async ({ ok, info }) => {
+    const { AceBase } = acebase;
+    const open = async () => {
+        const db = new AceBase('indexupdates', { logLevel: 'error', storage: { path: 'dbs' } });
+        await db.ready();
+        return db;
+    };
+    let db = await open();
+    await db.indexes.create('items', 'cat');
+    await db.indexes.create('items', 'n');
+
+    const started = performance.now();
+    const expected = [0, 0, 0, 0, 0];
+    for (let i = 0; i < 3000; i++) {
+        await db.ref(`items/i${i}`).set({ cat: i % 5, n: i, text: `item ${i}` });
+        expected[i % 5]++;
+    }
+    info(`3000 single writes took ${Math.round(performance.now() - started)}ms`);
+
+    // Updates that move entries to another index key
+    for (let i = 0; i < 500; i++) {
+        await db.ref(`items/i${i}`).update({ cat: 9 });
+        expected[i % 5]--;
+    }
+    for (let i = 500; i < 700; i++) {
+        await db.ref(`items/i${i}`).remove();
+        expected[i % 5]--;
+    }
+
+    const check = async (label) => {
+        const cat9 = await db.query('items').filter('cat', '==', 9).count();
+        const cat2 = await db.query('items').filter('cat', '==', 2).count();
+        const range = await db.query('items').filter('n', 'between', [1000, 1999]).count();
+        const total = await db.ref('items').count();
+        ok(cat9 === 500 && cat2 === expected[2] && range === 1000 && total === 2800,
+            `${label}: cat 9 = ${cat9}/500, cat 2 = ${cat2}/${expected[2]}, n range = ${range}/1000, total = ${total}/2800`);
+    };
+    await check('before reopen');
+    await db.close();
+
+    db = await open();
+    await check('after reopen');
+    const value = (await db.ref('items/i1234').get()).val();
+    ok(value?.text === 'item 1234', 'value after reopen');
+    await db.close();
+});
+</script>
+</body>
+</html>

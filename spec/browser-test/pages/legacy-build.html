@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>Legacy browser build (without binary storage)</title>
+    <script src="/helper.js"></script>
+    <script src="/acebase.legacy.js"></script>
+</head>
+<body>
+<script>
+// The legacy build (dist/browser.js) leaves out binary storage, indexes and the IndexedDB file system,
+// those are in dist/browser.binary.js. IndexedDB and LocalStorage storages must work as before.
+runTest(async ({ ok }) => {
+    const { AceBase } = acebase;
+
+    let error = null;
+    try {
+        new AceBase('binarytest', { logLevel: 'error', storage: { path: 'dbs' } });
+    }
+    catch (err) {
+        error = err;
+    }
+    ok(error?.message.includes('browser.binary.js'), `binary storage not included (${error?.message})`);
+
+    const users = {};
+    for (let i = 0; i < 50; i++) {
+        users[`u${i}`] = { name: `user${i}`, age: i % 10 };
+    }
+
+    // IndexedDB: data and queries work, indexes are not available
+    const db = AceBase.WithIndexedDB('idbtest', { logLevel: 'error' });
+    await db.ready();
+    ok(db.api.storage.indexes.supported === false, 'IndexedDB: indexes not supported');
+    error = null;
+    await db.indexes.create('users', 'age').catch(err => { error = err; });
+    ok(error !== null, 'IndexedDB: creating an index fails');
+
+    await db.ref('users').set(users);
+    const snap = await db.ref('users/u7').get();
+    ok(snap.val()?.name === 'user7', 'IndexedDB: set and get');
+    const count = await db.query('users').filter('age', '==', 3).count();
+    ok(count === 5, `IndexedDB: query (${count} of 5 results)`);
+    await db.close();
+
+    // LocalStorage
+    const lsDb = AceBase.WithLocalStorage('lstest', { logLevel: 'error', temp: true });
+    await lsDb.ready();
+    await lsDb.ref('users').set(users);
+    const lsCount = await lsDb.query('users').filter('age', '==', 3).count();
+    ok(lsCount === 5, `LocalStorage: query (${lsCount} of 5 results)`);
+    await lsDb.close();
+
+    // Two tabs using the same IndexedDB database: changes in one raise events in the other (multipleTabs is on by default)
+    const openTab = async () => {
+        const frame = document.createElement('iframe');
+        frame.src = '/frames/tab-legacy.html';
+        await new Promise(resolve => { frame.onload = resolve; document.body.appendChild(frame); });
+        await frame.contentWindow.openDb('tabstest');
+        return {
+            // Fails instead of hanging the whole test page
+            exec: async (code, timeout = 5000) => {
+                let timer;
+                const timedOut = new Promise((_, reject) => timer = setTimeout(() => reject(new Error(`timed out: ${code}`)), timeout));
+                try {
+                    return JSON.parse(await Promise.race([frame.contentWindow.exec(code), timedOut]));
+                }
+                finally {
+                    clearTimeout(timer);
+                }
+            },
+        };
+    };
+    const tab1 = await openTab();
+    const tab2 = await openTab();
+    await tab2.exec(`window.added = 0; window.keys = []; db.ref('items').on('child_added', snap => { window.added++; window.keys.push(snap.key); }, false);`);
+    // Subscriptions are sent to other tabs asynchronously, wait until tab1 knows about it
+    await tab1.exec(`while (!db.api.storage.ipc.remoteSubscriptions.some(sub => sub.path === 'items')) { await new Promise(resolve => setTimeout(resolve, 10)); }`);
+    await tab1.exec(`for (let i = 0; i < 20; i++) { await db.ref('items/item' + i).set({ i }); }`);
+    let added = 0;
+    for (let i = 0; i < 40 && added < 20; i++) {
+        await new Promise(resolve => setTimeout(resolve, 50));
+        added = await tab2.exec('return window.added;');
+    }
+    ok(added === 20, `IndexedDB: events from another tab (${added} of 20: ${await tab2.exec('return window.keys.join()')})`);
+    const seen = await tab2.exec(`return (await db.ref('items').count());`);
+    ok(seen === 20, `IndexedDB: data written by another tab (${seen} of 20)`);
+
+    const fsDbs = (await indexedDB.databases()).filter(d => d.name.startsWith('acebase-fs'));
+    ok(fsDbs.length === 0, `IndexedDB file system not used (${fsDbs.map(d => d.name).join(', ')})`);
+});
+</script>
+</body>
+</html>

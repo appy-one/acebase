@@ -17,6 +17,9 @@ export function createLocalStorageInstance(dbname: string, init: Partial<LocalSt
         locking: true,
         removeVoidProperties: settings.removeVoidProperties,
         maxInlineValueSize: settings.maxInlineValueSize,
+        // In the browser, indexes would be stored in IndexedDB: LocalStorage must work without it.
+        // With a provider (eg node-localstorage in Node.js), indexes are stored in files
+        indexes: !!settings.provider,
         async ready() {
             // LocalStorage is always ready
         },

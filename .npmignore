@@ -8,6 +8,7 @@ spec
 .eslintrc*.*
 tsconfig*.*
 create-package-files
+create-browser-legacy-bundle.js
 img
 .github
 .vscode

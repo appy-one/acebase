@@ -9,9 +9,9 @@ export class IndexedDBStorageSettings extends StorageSettings {
 
     /**
      * Whether to enable cross-tab synchronization
-     * @default false
+     * @default true
      */
-    multipleTabs = false;
+    multipleTabs = true;
 
     /**
      * How many seconds to keep node info in memory, to speed up IndexedDB performance.

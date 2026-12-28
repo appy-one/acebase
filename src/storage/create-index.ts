@@ -58,7 +58,7 @@ export async function createIndex(
     options: CreateIndexOptions,
 ): Promise<DataIndex> {
     if (!context.storage.indexes.supported) {
-        throw new Error('Indexes are not supported in current environment because it requires Node.js fs');
+        throw new Error('Indexes are not supported by this storage or in the current environment: they need the Node.js fs or IndexedDB');
     }
     // path = path.replace(/\/\*$/, ""); // Remove optional trailing "/*"
     const { ipc, logger, indexes, storage } = context;
