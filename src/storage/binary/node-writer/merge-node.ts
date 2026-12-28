@@ -140,7 +140,8 @@ export async function _mergeNode(storage: AceBaseStorage, nodeInfo: BinaryNodeIn
         };
         const deleteSeqInfo = getSequenceInfo(changes.deletes);
         const insertSeqInfo = getSequenceInfo(changes.inserts);
-        let isSparse = deleteSeqInfo.hasGaps || insertSeqInfo.hasGaps;
+        let isSparse = deleteSeqInfo.hasGaps || insertSeqInfo.hasGaps
+            || (changes.deletes.length > 0 && changes.inserts.length > 0);
         if (!isSparse && changes.deletes.length > 0) {
             // Only allow deletes at the end of an array, check if is there's an entry with a higher index
             const highestIndex = deleteSeqInfo.indice.slice(-1)[0];
